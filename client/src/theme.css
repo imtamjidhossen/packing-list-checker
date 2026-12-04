@@ -1,9 +1,14 @@
-/* Web-font slot: uncomment the line below and put your font there. A web-font
-   @import must come before the Tailwind import — an @import placed after any
-   other rule is a build error, and it is reported against a line number in the
-   expanded Tailwind output, far past the end of this file, so the message
-   cannot point you at the mistake. */
-@import url('https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700;800&display=swap');
+/* Packing List Checker — design system from the Figma redesign
+   ("Packing List Checker — UI Redesign", Style Board node 1:2):
+   Inter type, warm ivory page, white 16px-radius cards with a warm
+   hairline border and soft shadow, deep-teal header, teal primary
+   actions, marigold used sparingly, and soft semantic tints (never
+   harsh solid blocks) for verdicts, warnings and table states.
+   The active theme is chosen by the `data-theme` attribute on <html>
+   ("light" | "dark" | "system"), set before first paint by the inline
+   script in index.html and by the header theme control in the app.
+   "system" follows the device via the media query at the bottom. */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 
@@ -28,32 +33,32 @@
   --text-5xl--line-height: 52px;
 }
 
-/* Theme tokens. The active theme is chosen by the `data-theme` attribute
-   on <html> ("light" | "dark" | "system"), set before first paint by the
-   inline script in index.html and by the header theme control in the app.
-   "system" follows the device via the media query at the bottom. */
 :root {
   color-scheme: light;
-  --bg: #f3f6f5;
+  --bg: #f7f5f0;
   --surface: #ffffff;
-  --surface-alt: #eef3f1;
-  --text: #14201f;
-  --dim: #4d5f5b;
-  --border: #c9d6d2;
-  --accent: #0b5563;
+  --surface-alt: #f2f0ec;
+  --text: #1c2420;
+  --dim: #55645e;
+  --border: #e3e0d8;
+  --accent: #0f766e;
   --accent-ink: #ffffff;
-  --danger: #a02c22;
-  --danger-bg: #f9e9e6;
-  --ok: #176b41;
-  --ok-bg: #e2f2e8;
-  --warn-bg: #faf0da;
-  --warn-ink: #7c5200;
+  --header-bg: #115e59;
+  --header-text: #ffffff;
+  --header-dim: #d7e8e4;
+  --marigold: #f59e0b;
+  --danger: #b3261e;
+  --danger-bg: #fdecea;
+  --ok: #137333;
+  --ok-bg: #e6f4ea;
+  --warn-bg: #fef3c7;
+  --warn-ink: #92400e;
   --info: #1c4f9c;
   --info-bg: #e5edf9;
-  --row-alt: #f4f8f7;
-  --changed-bg: #f9e9e6;
-  --shadow: 0 1px 2px rgba(16, 42, 38, 0.06), 0 4px 14px rgba(16, 42, 38, 0.05);
-  --radius: 12px;
+  --row-alt: #f2f0ec;
+  --changed-bg: #fdecea;
+  --shadow: 0 1px 2px rgba(60, 52, 30, 0.05), 0 6px 20px rgba(60, 52, 30, 0.06);
+  --radius: 16px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface);
   --space-muted: var(--dim);
@@ -63,64 +68,73 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0d1413;
-  --surface: #172120;
-  --surface-alt: #1f2c2a;
-  --text: #eef4f2;
-  --dim: #a5bab4;
-  --border: #33443f;
-  --accent: #45aec2;
-  --accent-ink: #08191d;
-  --danger: #eda296;
-  --danger-bg: #3c2320;
-  --ok: #79d3a2;
-  --ok-bg: #173527;
-  --warn-bg: #3a2f14;
-  --warn-ink: #f0c569;
+  --bg: #0e1a17;
+  --surface: #182723;
+  --surface-alt: #20332e;
+  --text: #eef4f1;
+  --dim: #a9bcb4;
+  --border: #2f4740;
+  --accent: #2dd4bf;
+  --accent-ink: #052e2a;
+  --header-bg: #0b3f3b;
+  --header-text: #ffffff;
+  --header-dim: #b9d8d2;
+  --marigold: #fbbf24;
+  --danger: #f2a49c;
+  --danger-bg: #40241f;
+  --ok: #8fd6a4;
+  --ok-bg: #1d3a28;
+  --warn-bg: #3d3013;
+  --warn-ink: #fcd34d;
   --info: #9db9e8;
   --info-bg: #1d2c47;
-  --row-alt: #1b2826;
-  --changed-bg: #3c2320;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.3);
+  --row-alt: #1e2f2a;
+  --changed-bg: #40241f;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 20px rgba(0, 0, 0, 0.35);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
     color-scheme: dark;
-    --bg: #0d1413;
-    --surface: #172120;
-    --surface-alt: #1f2c2a;
-    --text: #eef4f2;
-    --dim: #a5bab4;
-    --border: #33443f;
-    --accent: #45aec2;
-    --accent-ink: #08191d;
-    --danger: #eda296;
-    --danger-bg: #3c2320;
-    --ok: #79d3a2;
-    --ok-bg: #173527;
-    --warn-bg: #3a2f14;
-    --warn-ink: #f0c569;
+    --bg: #0e1a17;
+    --surface: #182723;
+    --surface-alt: #20332e;
+    --text: #eef4f1;
+    --dim: #a9bcb4;
+    --border: #2f4740;
+    --accent: #2dd4bf;
+    --accent-ink: #052e2a;
+    --header-bg: #0b3f3b;
+    --header-text: #ffffff;
+    --header-dim: #b9d8d2;
+    --marigold: #fbbf24;
+    --danger: #f2a49c;
+    --danger-bg: #40241f;
+    --ok: #8fd6a4;
+    --ok-bg: #1d3a28;
+    --warn-bg: #3d3013;
+    --warn-ink: #fcd34d;
     --info: #9db9e8;
     --info-bg: #1d2c47;
-    --row-alt: #1b2826;
-    --changed-bg: #3c2320;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.3);
+    --row-alt: #1e2f2a;
+    --changed-bg: #40241f;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 20px rgba(0, 0, 0, 0.35);
   }
 }
 
-/* Phone tap targets: at least 32px tall. */
+/* Touch targets: at least 44px tall for interactive controls. */
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
-    min-height: 2rem;
+    min-height: 2.75rem;
   }
   body {
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
     font-size: 16px;
     line-height: 1.55;
   }
   .font-display {
-    font-family: "Barlow", system-ui, sans-serif;
+    font-family: "Inter", system-ui, sans-serif;
+    letter-spacing: -0.01em;
   }
   .num {
     font-variant-numeric: tabular-nums;
@@ -148,22 +162,26 @@
     color-scheme: light;
     --bg: #ffffff;
     --surface: #ffffff;
-    --surface-alt: #f2f2f2;
-    --text: #14201f;
-    --dim: #4d5f5b;
-    --border: #c9d6d2;
-    --accent: #0b5563;
+    --surface-alt: #f2f0ec;
+    --text: #1c2420;
+    --dim: #55645e;
+    --border: #e3e0d8;
+    --accent: #0f766e;
     --accent-ink: #ffffff;
-    --danger: #a02c22;
-    --danger-bg: #f9e9e6;
-    --ok: #176b41;
-    --ok-bg: #e2f2e8;
-    --warn-bg: #faf0da;
-    --warn-ink: #7c5200;
+    --header-bg: #115e59;
+    --header-text: #ffffff;
+    --header-dim: #d7e8e4;
+    --marigold: #f59e0b;
+    --danger: #b3261e;
+    --danger-bg: #fdecea;
+    --ok: #137333;
+    --ok-bg: #e6f4ea;
+    --warn-bg: #fef3c7;
+    --warn-ink: #92400e;
     --info: #1c4f9c;
     --info-bg: #e5edf9;
     --row-alt: #f7f7f7;
-    --changed-bg: #f9e9e6;
+    --changed-bg: #fdecea;
     --shadow: none;
   }
   .no-print {
