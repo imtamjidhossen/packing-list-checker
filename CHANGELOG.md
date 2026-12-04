@@ -5,6 +5,14 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Applied thirteen fixes from shadow tests on real factory files: detail
+  totals are always summed and shown, the verdict can never say OK when a
+  check failed or was skipped, short shipments show the balance still owed,
+  multi-style files warn about unchecked sheets instead of staying silent,
+  uploads highlight every changed field and never overwrite the typed order
+  quantity, the phone screens were redesigned for one-thumb use, and the
+  document scan now checks across sheets (wrong PO headers, stale L/C
+  dates, external-link formulas, leftover sheets).
 - Approved a new warm design (soft violet accent) and a workbench layout:
   two columns on desktop, a step-by-step wizard on phones, History as its
   own view.
