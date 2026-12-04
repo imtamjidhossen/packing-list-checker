@@ -1,0 +1,298 @@
+/* Packing List Checker — approved "New Design Preview" design system:
+   warm off-white page (#F7F7F4), pure-white cards at 18px radius with a
+   1px #EBEBE6 border and soft layered shadows, one soft-violet accent
+   (#6E56CF), ink #191922 text with warm grey secondary/muted tones,
+   soft tinted verdict cards and difference pills, and quiet hairline
+   tables. The dark theme keeps the same family: warm dark surfaces,
+   the violet accent, and darkened soft tints.
+   The active theme is chosen by the `data-theme` attribute on <html>
+   ("light" | "dark" | "system"), set before first paint by the inline
+   script in index.html and by the header theme control in the app.
+   "system" follows the device via the media query at the bottom. */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #f7f7f4;
+  --surface: #ffffff;
+  --surface-alt: #fbfbf8;
+  --input-bg: #fcfcfa;
+  --input-border: #e3e3dc;
+  --text: #191922;
+  --dim: #5c5c66;
+  --muted: #8e8e99;
+  --border: #ebebe6;
+  --hairline: #f0f0ea;
+  --accent: #6e56cf;
+  --accent-hover: #5b45b8;
+  --accent-tint: #f1eefc;
+  --accent-ink: #ffffff;
+  --header-bg: rgba(255, 255, 255, 0.88);
+  --header-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
+  --primary-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
+  --header-text: #191922;
+  --header-dim: #5c5c66;
+  --marigold: #dc8a03;
+  --danger: #b42318;
+  --danger-bg: #fef3f2;
+  --danger-border: #f5c6bc;
+  --neg-bg: #fff4f2;
+  --neg-ink: #b54708;
+  --ok: #067647;
+  --ok-bg: #ecfdf3;
+  --ok-border: #a6e8c3;
+  --warn-bg: #fffaeb;
+  --warn-ink: #b54708;
+  --warn-border: #f5d9a8;
+  --amber-tile: #dc8a03;
+  --info: #5b45b8;
+  --info-bg: #f1eefc;
+  --row-alt: #fbfbf8;
+  --changed-bg: #fff4f2;
+  --shadow: 0 1px 2px rgba(25, 25, 34, 0.05), 0 8px 24px -12px rgba(25, 25, 34, 0.12);
+  --shadow-primary: 0 8px 20px -6px rgba(110, 86, 207, 0.45);
+  --radius: 18px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #131315;
+  --surface: #1c1c20;
+  --surface-alt: #232329;
+  --input-bg: #222228;
+  --input-border: #34343c;
+  --text: #f4f4f1;
+  --dim: #b6b6be;
+  --muted: #8e8e99;
+  --border: #2c2c33;
+  --hairline: #26262c;
+  --accent: #9d8bf0;
+  --accent-hover: #b3a4f5;
+  --accent-tint: #2a2440;
+  --accent-ink: #17122b;
+  --header-bg: rgba(19, 19, 21, 0.88);
+  --header-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
+  --primary-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
+  --header-text: #f4f4f1;
+  --header-dim: #b6b6be;
+  --marigold: #f5c04e;
+  --danger: #f2a49c;
+  --danger-bg: #38231e;
+  --danger-border: #5c352c;
+  --neg-bg: #38231e;
+  --neg-ink: #f0b27a;
+  --ok: #4ade9e;
+  --ok-bg: #123527;
+  --ok-border: #1f5c40;
+  --warn-bg: #3a2e12;
+  --warn-ink: #f5c04e;
+  --warn-border: #5c4a1e;
+  --amber-tile: #dc8a03;
+  --info: #b7a6f5;
+  --info-bg: #2a2440;
+  --row-alt: #222228;
+  --changed-bg: #38231e;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+  --shadow-primary: 0 8px 20px -6px rgba(0, 0, 0, 0.55);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    color-scheme: dark;
+    --bg: #131315;
+    --surface: #1c1c20;
+    --surface-alt: #232329;
+    --input-bg: #222228;
+    --input-border: #34343c;
+    --text: #f4f4f1;
+    --dim: #b6b6be;
+    --muted: #8e8e99;
+    --border: #2c2c33;
+    --hairline: #26262c;
+    --accent: #9d8bf0;
+    --accent-hover: #b3a4f5;
+    --accent-tint: #2a2440;
+    --accent-ink: #17122b;
+    --header-bg: rgba(19, 19, 21, 0.88);
+    --header-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
+    --primary-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
+    --header-text: #f4f4f1;
+    --header-dim: #b6b6be;
+    --marigold: #f5c04e;
+    --danger: #f2a49c;
+    --danger-bg: #38231e;
+    --danger-border: #5c352c;
+    --neg-bg: #38231e;
+    --neg-ink: #f0b27a;
+    --ok: #4ade9e;
+    --ok-bg: #123527;
+    --ok-border: #1f5c40;
+    --warn-bg: #3a2e12;
+    --warn-ink: #f5c04e;
+    --warn-border: #5c4a1e;
+    --amber-tile: #dc8a03;
+    --info: #b7a6f5;
+    --info-bg: #2a2440;
+    --row-alt: #222228;
+    --changed-bg: #38231e;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+    --shadow-primary: 0 8px 20px -6px rgba(0, 0, 0, 0.55);
+  }
+}
+
+/* Buttons: one solid violet primary with a soft violet shadow, quiet
+   white secondaries with a light border and subtle shadow. Radius is
+   set per-button in the markup (10px). */
+@layer components {
+  .btn-primary {
+    background-color: var(--accent);
+    color: #ffffff;
+    border: 1px solid transparent;
+    box-shadow: var(--shadow-primary);
+  }
+  .btn-primary:hover {
+    background-color: var(--accent-hover);
+  }
+  .btn-primary:disabled {
+    box-shadow: none;
+  }
+  .btn-secondary {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(25, 25, 34, 0.05);
+  }
+  .btn-secondary:hover {
+    background-color: var(--surface-alt);
+  }
+}
+
+/* Touch targets: at least 44px tall for interactive controls. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.75rem;
+  }
+  body {
+    font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 15px;
+    line-height: 1.55;
+  }
+  .font-display {
+    font-family: "Inter", system-ui, sans-serif;
+    letter-spacing: -0.02em;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  /* Inputs: #FCFCFA fill, 1.5px #E3E3DC border, violet focus ring. */
+  input, select, textarea {
+    transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  }
+  input:focus, select:focus, textarea:focus {
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 4px var(--accent-tint);
+    outline: none;
+  }
+  /* Visible keyboard focus everywhere. */
+  :focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+}
+
+/* Phone step wizard: below 768px only the current step is shown; on
+   desktop and in print every step stays visible. */
+@media (max-width: 767.98px) {
+  .step-hidden-mobile {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  /* The printed report always uses the clean light theme. */
+  :root, :root[data-theme="dark"], :root[data-theme="system"] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-alt: #fbfbf8;
+    --input-bg: #ffffff;
+    --input-border: #e3e3dc;
+    --text: #191922;
+    --dim: #5c5c66;
+    --muted: #8e8e99;
+    --border: #ebebe6;
+    --hairline: #f0f0ea;
+    --accent: #6e56cf;
+    --accent-hover: #5b45b8;
+    --accent-tint: #f1eefc;
+    --accent-ink: #ffffff;
+    --header-bg: #ffffff;
+    --header-gradient: none;
+    --primary-gradient: none;
+    --header-text: #191922;
+    --header-dim: #5c5c66;
+    --marigold: #dc8a03;
+    --danger: #b42318;
+    --danger-bg: #fef3f2;
+    --danger-border: #f5c6bc;
+    --neg-bg: #fff4f2;
+    --neg-ink: #b54708;
+    --ok: #067647;
+    --ok-bg: #ecfdf3;
+    --ok-border: #a6e8c3;
+    --warn-bg: #fffaeb;
+    --warn-ink: #b54708;
+    --warn-border: #f5d9a8;
+    --amber-tile: #dc8a03;
+    --info: #5b45b8;
+    --info-bg: #f1eefc;
+    --row-alt: #f7f7f7;
+    --changed-bg: #fff4f2;
+    --shadow: none;
+    --shadow-primary: none;
+  }
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}
