@@ -986,7 +986,8 @@ function DetailConfirmDialog({
                   ))}
                 </ul>
               </div>
-            ) : result.docCheckNote ? (
+            ) : null}
+            {result.docCheckNote ? (
               <p
                 className="mt-3 rounded-xl border px-3 py-2 text-base font-semibold text-[var(--text)]"
                 style={{
@@ -997,12 +998,13 @@ function DetailConfirmDialog({
                 ⚠ Document check incomplete: {result.docCheckNote} The file
                 was not confirmed clean.
               </p>
-            ) : (
+            ) : null}
+            {result.docErrors.length === 0 && !result.docCheckNote ? (
               <p className="mt-3 text-base font-semibold" style={{ color: "var(--ok)" }}>
                 ✓ No document errors found (no #REF!, no blank header fields,
                 invoice numbers match).
               </p>
-            )}
+            ) : null}
             <div className="mt-4 flex flex-col gap-2">
               <button
                 type="button"
@@ -2140,7 +2142,7 @@ export function App() {
   const vs = verdictStyle(analysis.verdict);
   const factoryIsListed = FACTORIES.includes(factory);
 
-  const displayReasons =
+  const baseReasons =
     analysis.verdict === "ok"
       ? [
           "All figures match the dummy / booking figures.",
@@ -2149,6 +2151,17 @@ export function App() {
       : analysis.reasons.length > 0
         ? analysis.reasons
         : analysis.issues.map((i) => i.text);
+  // A Hold card always says why it is on hold. When the packing-list
+  // detail check has not been run yet, that is stated on the card itself;
+  // the detail check never feeds the verdict, so skipping it can never
+  // make the verdict less strict — running it can only fill figures,
+  // which are then judged by the same rules.
+  const displayReasons =
+    analysis.verdict === "hold" &&
+    detailResult == null &&
+    savedDetailSummary === ""
+      ? [...baseReasons, "Hold — detail check not run yet."]
+      : baseReasons;
 
   const verdictHeading =
     analysis.verdict === "hold"
