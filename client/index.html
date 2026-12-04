@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Set the saved theme before first paint so there is no wrong-theme
+         flash. The app keeps this attribute in sync with its header
+         Light / Dark / System control. -->
+    <script>
+      try {
+        var t = window.localStorage.getItem("plc-theme");
+        document.documentElement.dataset.theme =
+          t === "light" || t === "dark" || t === "system" ? t : "system";
+      } catch (e) {
+        document.documentElement.dataset.theme = "system";
+      }
+    </script>
+    <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
+         lives outside the space's routes and fails auth. -->
+    <link rel="icon" href="data:," />
+    <title>Packing List Checker</title>
+    <script src="./src/main.tsx" type="module"></script>
+  </head>
+  <body>
+    <div
+      data-generated-space-root=""
+    ></div>
+  </body>
+</html>

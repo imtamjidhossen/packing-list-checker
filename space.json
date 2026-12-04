@@ -1,0 +1,8 @@
+{
+  "runtime": "typescript",
+  "platformVersion": 31,
+  "entry": "client/dist/index.html",
+  "name": "Packing List Checker",
+  "slug": "packing-list-checker",
+  "managedCronJobs": []
+}
