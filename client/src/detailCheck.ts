@@ -19,11 +19,11 @@
 //   block; blank colour cells below it belong to the same colour until
 //   the block's SUB.TOTAL row. The colour is carried down, so a block is
 //   never reported as "(no colour)".
-// - CTN NO from/to cells are formulas, so carton ranges are computed
-//   from CTN QTY cumulatively per colour (numbering restarts at 1 for
-//   each colour) and cross-checked against the file's own numbers only
-//   when the file stores real values there. A formula cell is never
-//   reported as "missing".
+// - Carton ranges are built ONLY from the file's stated CTN NO
+//   from/to values per colour (numbering restarts at 1 for each
+//   colour): a range end is never derived as from+qty−1, and a span
+//   that disagrees with CTN QTY is flagged as a range/qty mismatch
+//   with the file's own numbers.
 // - Each detail row is one size line: the size columns hold
 //   pieces-per-carton and the row's pieces are pieces-per-carton ×
 //   CTN QTY. The TOTAL column is a formula, so pieces are computed from
@@ -446,21 +446,31 @@ function totalsFromRow(row: string[], lay: FactoryLayout): TotalsData {
 }
 
 // A repeated detail header row (some factories re-print the
-// COLOUR / CTN NO / CTN QTY / size header above every colour block).
-// Recognised by the size labels sitting in the size columns together
-// with a COLOUR or CTN QTY label — never by position.
+// COLOUR / CTN NO / CTN QTY / size header above every colour block —
+// RKG prints one above every block, and the first block's header has
+// no "CTN QTY" label at all). Recognised by the size labels sitting in
+// the size columns together with a COLOUR, CTN NO, CTN QTY or TOTAL
+// label — never by position. A SUB.TOTAL / G.TOTAL row is never a
+// header, even when it re-prints the header labels in its other cells.
 function isHeaderRow(row: string[], lay: FactoryLayout): boolean {
+  const colourRaw = cellAt(row, lay.colourCol);
+  if (SUBTOTAL_RE.test(colourRaw) || GRAND_RE.test(colourRaw)) return false;
   let sizeLabels = 0;
   for (const [size, col] of Object.entries(lay.sizeCols)) {
     if ((row[col] ?? "").trim().toUpperCase() === size) sizeLabels++;
   }
   if (sizeLabels < 2) return false;
-  const colourCell = cellAt(row, lay.colourCol).toLowerCase();
+  const colourCell = colourRaw.toLowerCase();
   const qtyCell = cellAt(row, lay.cartonQtyCol).toLowerCase();
+  const fromCell = cellAt(row, lay.fromCol).toLowerCase();
+  const totalCell = cellAt(row, lay.totalPcsCol).toLowerCase();
   return (
     colourCell.includes("colour") ||
     colourCell.includes("color") ||
-    qtyCell.includes("qty")
+    qtyCell.includes("qty") ||
+    fromCell.includes("ctn no") ||
+    fromCell.includes("carton no") ||
+    totalCell === "total"
   );
 }
 
@@ -470,56 +480,69 @@ function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
   let currentColour = "";
   let grandRow: TotalsData | null = null;
   let rowCount = 0;
-  let emptyRun = 0;
+
+  // The detail section ends where the carton-measurement block or the
+  // per-colour SHIPMENT QTY summary begins — both sit below every
+  // detail block. Find that boundary first, so repeated header rows
+  // are only looked for inside the detail section itself.
+  const isEndMarker = (cells: string[]): boolean =>
+    cells.some(
+      (c) =>
+        /shipment\s*qty/i.test(c) ||
+        /carton\s*meas/i.test(c) ||
+        /mesurnment/i.test(c) ||
+        /^in\s*total/i.test(c),
+    );
+  let detailEnd = aoa.length;
   for (let r = lay.headerRow + 1; r < aoa.length; r++) {
-    const row = aoa[r] ?? [];
-    const cells = row.map((c) => (c ?? "").trim());
-    const joined = cells.filter((c) => c !== "");
-    if (joined.length === 0) {
-      emptyRun++;
-      if (rowCount > 0 && emptyRun >= 4) break;
-      continue;
-    }
-    emptyRun = 0;
-    // Measurement-block rows carry dimension text; they are not detail rows.
-    if (cells.some((c) => DIM_RE.test(c))) continue;
-    // The carton-measurement block and the per-colour SHIPMENT QTY
-    // summary sit below the detail blocks — the detail rows end there.
-    if (
-      cells.some(
-        (c) => /shipment\s*qty/i.test(c) || /carton\s*meas/i.test(c),
-      )
-    ) {
+    const cells = (aoa[r] ?? []).map((c) => (c ?? "").trim());
+    if (cells.every((c) => c === "")) continue;
+    if (isEndMarker(cells)) {
+      detailEnd = r;
       break;
     }
-    // A re-printed header row starts the next colour block; it is not
-    // a detail row and must not become a colour name.
-    if (isHeaderRow(row, lay)) {
-      current = null;
-      currentColour = "";
-      continue;
-    }
+  }
+  // Every repeated header row inside the detail section (RKG re-prints
+  // the header above every colour block). Precomputed so a G.TOTAL row
+  // can tell whether more colour blocks follow below it.
+  const headerRows = new Set<number>();
+  for (let r = lay.headerRow + 1; r < detailEnd; r++) {
+    if (isHeaderRow(aoa[r] ?? [], lay)) headerRows.add(r);
+  }
+  const laterHeader = (r: number): boolean => {
+    for (const h of headerRows) if (h > r) return true;
+    return false;
+  };
+
+  for (let r = lay.headerRow + 1; r < detailEnd; r++) {
+    const row = aoa[r] ?? [];
+    const cells = row.map((c) => (c ?? "").trim());
+    // Blank rows are skipped; they never stop the scan.
+    if (cells.every((c) => c === "")) continue;
+    // Measurement-block rows carry dimension text; they are not
+    // detail rows.
+    if (cells.some((c) => DIM_RE.test(c))) continue;
+    // A SUB.TOTAL row closes the open colour block with its totals.
     if (cells.some((c) => SUBTOTAL_RE.test(c))) {
-      if (current) current.subtotal = totalsFromRow(row, lay);
-      current = null;
-      currentColour = "";
+      if (current) {
+        current.subtotal = totalsFromRow(row, lay);
+        current = null;
+        currentColour = "";
+      }
       continue;
     }
+    // A G.TOTAL row closes the open colour block, or repeats the last
+    // block's SUB.TOTAL when that block was already closed, or is the
+    // sheet-level G.TOTAL. It NEVER ends the scan while more header
+    // rows follow below it — the sheet total is summed over ALL blocks.
     if (cells.some((c) => GRAND_RE.test(c))) {
       const t = totalsFromRow(row, lay);
       if (current) {
-        // A G.TOTAL directly after detail rows is that block's total.
-        // Parsing continues with the next block; the sheet total is
-        // summed over all blocks later.
         current.total = t;
         current = null;
         currentColour = "";
         continue;
       }
-      // No block is open (its SUB.TOTAL already closed it). A G.TOTAL
-      // that repeats the last block's SUB.TOTAL is that block's total;
-      // anything else at this position is the sheet-level G.TOTAL —
-      // the detail rows end there (measurement / summary rows follow).
       const last = blocks[blocks.length - 1];
       let matchesLast = false;
       if (last && last.total == null) {
@@ -541,15 +564,29 @@ function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
         last.total = t;
         continue;
       }
+      // An empty block's G.TOTAL (0 cartons / 0 pcs) carries nothing.
+      const allZero =
+        (t.cartons == null || t.cartons === 0) &&
+        (t.totalPcs == null || t.totalPcs === 0);
+      if (allZero) continue;
+      // The sheet-level G.TOTAL: the detail rows end here unless more
+      // colour blocks follow below it.
       grandRow = t;
-      break;
+      if (!laterHeader(r)) break;
+      continue;
     }
-    if (cells.some((c) => /^total$/i.test(c) || /^total\s*=$/i.test(c))) {
-      // A lone TOTAL row below the blocks ends the detail section.
-      break;
+    // A re-printed header row starts the next colour block; it is not
+    // a detail row and must not become a colour name. An unmatched
+    // G.TOTAL above it belonged to a block, not to the whole sheet.
+    if (headerRows.has(r)) {
+      current = null;
+      currentColour = "";
+      grandRow = null;
+      continue;
     }
-    // Colour carry-down: the name is printed on the first row of a block
-    // only; blank cells below it belong to the same colour.
+    // Colour carry-down: the name is printed on the first row of a
+    // block only (sometimes on its own row just above the detail
+    // rows); blank cells below it belong to the same colour.
     const colourCell = cellAt(row, lay.colourCol);
     if (colourCell !== "") currentColour = colourCell;
     const sizeVals: Record<string, number> = {};
@@ -603,13 +640,10 @@ function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
         continue;
       }
     }
-    if (
-      cartons == null &&
-      totalPcs == null &&
-      Object.keys(sizeVals).length === 0
-    ) {
-      continue;
-    }
+    // Zero rows — carton qty blank or 0 (block-start rows, template
+    // size rows) — are skipped in every sum and range. They never
+    // stop the scan and never fail the totals.
+    if (cartons == null || cartons <= 0) continue;
     if (!current) {
       current = { colour: currentColour, rows: [], subtotal: null, total: null };
       blocks.push(current);
@@ -627,9 +661,8 @@ function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
     });
     rowCount++;
   }
-  // Drop template blocks (a full set of size rows with every quantity
-  // blank or zero and zero totals): they are unused factory templates,
-  // not colours in this shipment.
+  // Drop template blocks (no active rows and zero totals): they are
+  // unused factory templates, not colours in this shipment.
   const kept = blocks.filter((b) => {
     const hasActive = b.rows.some((r) => r.cartons != null && r.cartons > 0);
     const t = b.total ?? b.subtotal;
@@ -1338,13 +1371,20 @@ export async function readDetailFile(
 
   // ----- carton ranges --------------------------------------------------------
   // Carton numbering restarts at 1 for each colour in this layout. Zero
-  // rows (blank / zero CTN QTY) are skipped. Each active row's range is
-  // its file CTN NO start (when the file stores one) plus its CTN QTY;
-  // otherwise the range is computed cumulatively from CTN QTY. The line
-  // always shows a per-colour range summary — contiguous runs merged,
-  // split where a carton is reused or missing — so a real duplicate
-  // (e.g. "SMOKE 1–53, 53–109 — carton 53 used twice") is easy to tell
-  // apart from a false alarm.
+  // rows (blank / zero CTN QTY) are skipped. Ranges are built ONLY from
+  // the file's stated (CTN NO from, CTN NO to, CTN QTY) triples: a range
+  // end is NEVER derived as from+qty−1, and a start is never computed
+  // cumulatively. Continuity per colour — duplicates and gaps — is
+  // judged on the stated values alone, so a stated 53–109 followed by
+  // a stated 110 is continuous (never "carton 109 is missing"), and a
+  // stated span that disagrees with its CTN QTY is flagged as a
+  // range/qty mismatch with the file's own numbers. A row without a
+  // usable stated range takes no part in the summary or the continuity
+  // check — nothing is invented for it. The line always shows a
+  // per-colour range summary — contiguous runs merged, split where a
+  // carton is reused or missing — so a real duplicate (e.g. "SMOKE
+  // 1–53, 53–109 — carton 53 used twice") is easy to tell apart from a
+  // false alarm.
   const rangeProblems: string[] = [];
   const colourSummaries: string[] = [];
   for (const b of blocks) {
@@ -1357,14 +1397,14 @@ export async function readDetailFile(
     let prevWasOverlap = false;
     for (const r of rows) {
       const qty = r.cartons as number;
-      const from = r.fileFrom != null ? r.fileFrom : prevTo != null ? prevTo + 1 : 1;
-      // The file's own CTN NO end value wins when it is usable (its
-      // formula chain already ran over the zero rows); otherwise the
-      // end is computed from CTN QTY.
-      const to =
-        r.fileFrom != null && r.fileTo != null && r.fileTo >= r.fileFrom
-          ? r.fileTo
-          : from + qty - 1;
+      if (r.fileFrom == null || r.fileTo == null || r.fileTo < r.fileFrom) {
+        // No usable stated range on this row: it contributes no
+        // segment and does not move the continuity chain.
+        prevWasOverlap = false;
+        continue;
+      }
+      const from = r.fileFrom;
+      const to = r.fileTo;
       let overlap = false;
       let gap = false;
       if (prevTo != null) {
@@ -1387,14 +1427,13 @@ export async function readDetailFile(
           rangeProblems.push(`Colour ${name}: ${dup}.`);
         }
       }
-      // Range/qty mismatch: the file's STATED from/to span must cover
-      // exactly CTN QTY cartons. The stated end is never recomputed
-      // (no from+qty−1), so a span that disagrees with the quantity is
-      // flagged with the file's own numbers.
-      if (r.fileFrom != null && r.fileTo != null && r.fileTo >= r.fileFrom) {
-        const span = r.fileTo - r.fileFrom + 1;
+      // Range/qty mismatch: the stated from/to span must cover exactly
+      // CTN QTY cartons. The stated end is displayed as-is (53–109,
+      // never rewritten to 53–108).
+      {
+        const span = to - from + 1;
         if (span !== qty) {
-          const msg = `range ${fmtVal(r.fileFrom, 0)}–${fmtVal(r.fileTo, 0)} spans ${fmtVal(span, 0)} cartons but qty is ${fmtVal(qty, 0)}`;
+          const msg = `range ${fmtVal(from, 0)}–${fmtVal(to, 0)} spans ${fmtVal(span, 0)} cartons but qty is ${fmtVal(qty, 0)}`;
           notes.push(msg);
           rangeProblems.push(`Colour ${name}: ${msg}.`);
         }
@@ -1410,6 +1449,7 @@ export async function readDetailFile(
       prevWasOverlap = overlap;
       prevTo = Math.max(prevTo ?? to, to);
     }
+    if (segments.length === 0) continue;
     // Merge only perfectly contiguous, unflagged segments for display.
     const merged: { from: number; to: number }[] = [];
     for (const s of segments) {
