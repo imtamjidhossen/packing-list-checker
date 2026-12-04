@@ -137,7 +137,7 @@ const VERDICT_LABELS: Record<Verdict, string> = {
   ok: "OK to proceed",
   tolerance: "Within tolerance – confirm buyer approval",
   amend: "Amend booking before handover",
-  hold: "Hold – excess over order",
+  hold: "Hold — do not hand over",
   incomplete: "Incomplete",
 };
 
@@ -236,6 +236,20 @@ function fmtPct(v: number): string {
 
 function numToStr(v: number | null): string {
   return v == null ? "" : String(v);
+}
+
+// Display form for a figure value: integers stay whole, decimal
+// figures always show exactly two decimals (62.30, never
+// 60.569999…) in the inputs.
+function numToStrDec(v: number | null, decimals: number): string {
+  if (v == null) return "";
+  return decimals === 0 ? String(Math.round(v)) : v.toFixed(2);
+}
+
+function formatFigureValue(def: FieldDef, raw: string): string {
+  const n = parseNum(raw);
+  if (n == null) return raw;
+  return numToStrDec(n, def.decimals);
 }
 
 // The signature field holds just the sender's name. Older saves may hold a
@@ -481,6 +495,10 @@ interface Analysis {
   excessPcs: number | null;
   excessPct: number | null;
   excessNote: string | null;
+  anyChange: boolean;
+  shortBalance: number;
+  shortPct: number;
+  shortBeyond: boolean;
 }
 
 const SANITY_THRESHOLD_PCT = 20;
@@ -650,6 +668,26 @@ function analyze(
     });
   }
 
+  // ----- short shipment -------------------------------------------------------
+  // The remaining quantity is always called the "balance". A shortage
+  // beyond the tolerance can never pass as OK; within tolerance the
+  // balance line is still shown.
+  let shortBalance = 0;
+  let shortPct = 0;
+  if (fShip != null && orderQtyNum != null && orderQtyNum > 0 && fShip < orderQtyNum) {
+    shortBalance = orderQtyNum - fShip;
+    shortPct = Math.round((shortBalance / orderQtyNum) * 10000) / 100;
+  }
+  const shortBeyond = shortBalance > 0 && shortPct > tolerancePct;
+  if (shortBalance > 0) {
+    issues.push({
+      text: shortBeyond
+        ? `Short shipment — buyer confirmation required for the balance of ${fmtVal(shortBalance, 0)} pcs before handover.`
+        : `Short shipment within tolerance — balance of ${fmtVal(shortBalance, 0)} pcs not shipped (order ${fmtVal(orderQtyNum, 0)} pcs, final ${fmtVal(fShip, 0)} pcs).`,
+      blocking: false,
+    });
+  }
+
   // ----- verdict -------------------------------------------------------------
   let verdict: Verdict;
   if (incompleteReasons.length > 0) {
@@ -677,6 +715,10 @@ function analyze(
     excessPcs,
     excessPct,
     excessNote,
+    anyChange,
+    shortBalance,
+    shortPct,
+    shortBeyond,
   };
 }
 
@@ -711,6 +753,7 @@ function FigureCard({
   target,
   onUpload,
   uploadMsg,
+  highlights,
 }: {
   title: string;
   bn: string;
@@ -721,6 +764,7 @@ function FigureCard({
   target: "dummy" | "final";
   onUpload: (target: "dummy" | "final", file: File) => void;
   uploadMsg: string | null;
+  highlights?: Partial<Record<FigureKey, { old: string; next: string }>>;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const saveFields = FIELDS.saveCheck as unknown as Record<
@@ -755,6 +799,7 @@ function FigureCard({
           const serverProps =
             saveFields[target === "dummy" ? def.dummyField : def.finalField] ?? {};
           const value = values[def.key];
+          const hl = highlights?.[def.key];
           return (
             <div key={def.key} className={def.key === "shipQty" ? "col-span-2" : ""}>
               <BiLabel
@@ -772,13 +817,30 @@ function FigureCard({
                 placeholder="—"
                 value={value}
                 onChange={(e) => onChange(def.key, e.target.value)}
-                className={`num mt-1.5 min-h-[46px] w-full rounded-[10px] border-[1.5px] bg-[var(--input-bg)] px-3.5 py-2.5 text-base font-semibold text-[var(--text)] ${
+                onBlur={(e) => {
+                  // Inputs always display rounded values (60.57,
+                  // never 60.569999…).
+                  const n = parseNum(e.target.value);
+                  if (n != null) onChange(def.key, numToStrDec(n, def.decimals));
+                }}
+                className={`num mt-1.5 min-h-[48px] w-full rounded-[10px] border-[1.5px] px-3.5 py-2.5 text-base font-semibold text-[var(--text)] ${
                   value.trim() === ""
-                    ? "border-[var(--danger)]"
-                    : "border-[var(--input-border)]"
+                    ? "border-[var(--danger)] bg-[var(--input-bg)]"
+                    : hl
+                      ? "border-[var(--accent)]"
+                      : "border-[var(--input-border)] bg-[var(--input-bg)]"
                 }`}
+                style={
+                  hl
+                    ? { backgroundColor: "var(--accent-tint)" }
+                    : undefined
+                }
               />
-              {value.trim() === "" ? (
+              {hl ? (
+                <p className="mt-1 text-xs font-bold text-[var(--accent)]">
+                  From file: {hl.old === "" ? "blank" : fmtVal(parseNum(hl.old), def.decimals)} → {fmtVal(parseNum(hl.next), def.decimals)}
+                </p>
+              ) : value.trim() === "" ? (
                 <p className="mt-1 text-xs font-semibold text-[var(--danger)]">
                   Missing figure
                 </p>
@@ -833,12 +895,12 @@ function ImportConfirmDialog({
   const { parsed } = pending;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Confirm figures read from file"
     >
-      <div className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-[var(--radius)] bg-[var(--surface)] p-5">
+      <div className="max-h-full w-full overflow-y-auto bg-[var(--surface)] p-5 sm:max-h-[85vh] sm:max-w-md sm:rounded-[var(--radius)]">
         <h2 className="font-display text-lg font-bold text-[var(--text)]">
           Check the figures before using them
         </h2>
@@ -915,108 +977,328 @@ function ImportConfirmDialog({
 // Detail check confirm dialog (Version 3)
 // ---------------------------------------------------------------------------
 
+const DETAIL_GROUPS: { title: string; labels: string[] }[] = [
+  { title: "Totals", labels: ["Detail row totals"] },
+  { title: "Carton ranges", labels: ["Carton number ranges"] },
+  { title: "Sizes", labels: ["Size totals"] },
+  { title: "CBM", labels: ["CBM from carton measurements"] },
+];
+
 function DetailConfirmDialog({
   result,
   source,
+  typedOrderQty,
   onConfirm,
   onCancel,
 }: {
   result: DetailResult;
   source: string;
-  onConfirm: () => void;
+  typedOrderQty: string;
+  onConfirm: (orderChoice: "typed" | "file") => void;
   onCancel: () => void;
 }) {
+  // The typed Order qty is never overwritten by a file: when the two
+  // differ the user picks which one to keep (default: the typed one;
+  // the file's value when nothing was typed).
+  const [orderChoice, setOrderChoice] = useState<"typed" | "file">(() =>
+    typedOrderQty.trim() === "" ? "file" : "typed",
+  );
+  const fileOrderNum = result.orderQty ? parseNum(result.orderQty) : null;
+  const typedOrderNum = parseNum(typedOrderQty);
+  const orderDiffers =
+    fileOrderNum != null && fileOrderNum !== typedOrderNum;
+  const grouped = DETAIL_GROUPS.map((g) => ({
+    title: g.title,
+    lines: result.lines.filter((l) => g.labels.includes(l.label)),
+  })).filter((g) => g.lines.length > 0);
+  const groupedLabels = new Set(DETAIL_GROUPS.flatMap((g) => g.labels));
+  const otherLines = result.lines.filter((l) => !groupedLabels.has(l.label));
+  if (otherLines.length > 0) {
+    grouped.push({ title: "Other checks", lines: otherLines });
+  }
+  const docProblemCount =
+    result.docErrors.length + (result.docCheckNote ? 1 : 0);
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Detail check results"
     >
-      <div className="max-h-[88vh] w-full max-w-lg overflow-y-auto rounded-[var(--radius)] bg-[var(--surface)] p-5 shadow-[var(--shadow)]">
-        <h2 className="font-display text-lg font-bold text-[var(--text)]">
-          Detail check — {source}
-        </h2>
-        {!result.recognised ? (
-          <>
-            <p className="mt-2 text-base text-[var(--text)]">
-              This file layout was not recognised — no figures were guessed.
-            </p>
-            <p className="mt-1 text-sm text-[var(--dim)]">
-              Please type the final figures by hand, or use a file with a
-              colour / carton-number detail table.
-            </p>
-            <button
-              type="button"
-              onClick={onCancel}
-              className="btn-primary mt-4 min-h-[52px] w-full rounded-[10px] px-5 py-3 text-lg font-bold"
-            >
-              OK — keep my typed figures
-            </button>
-          </>
-        ) : (
-          <>
-            <p className="mt-1 text-sm text-[var(--dim)]">
-              The detail rows inside the file were checked before anything is
-              used. Please read each line, then choose.
-            </p>
-            <ul className="mt-3 space-y-2">
-              {result.lines.map((l) => (
-                <li
-                  key={l.label}
-                  className="rounded-xl border px-3 py-2"
+      <div className="flex h-full w-full flex-col bg-[var(--surface)] shadow-[var(--shadow)] sm:h-auto sm:max-h-[88vh] sm:max-w-lg sm:rounded-[var(--radius)]">
+        <div className="flex-1 overflow-y-auto p-5">
+          <h2 className="font-display text-lg font-bold text-[var(--text)]">
+            Detail check — {source}
+          </h2>
+          {!result.recognised ? (
+            <>
+              <p className="mt-2 text-base text-[var(--text)]">
+                This file layout was not recognised — no figures were guessed.
+              </p>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Please type the final figures by hand, or use a file with a
+                colour / carton-number detail table.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                The detail rows inside the file were checked before anything
+                is used. Please read each group, then choose.
+              </p>
+              <p className="mt-3 text-base text-[var(--text)]">
+                Sheet read:{" "}
+                <span className="font-bold">{result.sheetName}</span>
+                {result.poNumber ? (
+                  <>
+                    {" "}· PO {result.poNumber}
+                  </>
+                ) : null}
+              </p>
+              {result.multiSheetNote ? (
+                <p
+                  className="mt-2 rounded-xl border px-3 py-2 text-base font-bold text-[var(--text)]"
                   style={{
-                    borderColor: l.ok ? "var(--ok-border)" : "var(--warn-border)",
-                    backgroundColor: l.ok ? "var(--ok-bg)" : "var(--warn-bg)",
+                    borderColor: "var(--warn-border)",
+                    backgroundColor: "var(--warn-bg)",
+                  }}
+                  role="alert"
+                >
+                  ⚠ {result.multiSheetNote}
+                </p>
+              ) : null}
+              {grouped.map((g) => {
+                const pass = g.lines.filter((l) => l.ok).length;
+                const prob = g.lines.length - pass;
+                return (
+                  <div key={g.title} className="mt-4">
+                    <p className="flex items-baseline justify-between gap-2 text-base font-extrabold text-[var(--text)]">
+                      {g.title}
+                      <span
+                        className="text-xs font-bold"
+                        style={{
+                          color: prob > 0 ? "var(--warn-ink)" : "var(--ok)",
+                        }}
+                      >
+                        {pass} pass{prob > 0 ? ` · ${prob} problem${prob > 1 ? "s" : ""}` : ""}
+                      </span>
+                    </p>
+                    <ul className="mt-1.5 space-y-2">
+                      {g.lines.map((l) => (
+                        <li
+                          key={l.label}
+                          className="rounded-xl border px-3 py-2"
+                          style={{
+                            borderColor: l.ok
+                              ? "var(--ok-border)"
+                              : "var(--warn-border)",
+                            backgroundColor: l.ok
+                              ? "var(--ok-bg)"
+                              : "var(--warn-bg)",
+                          }}
+                        >
+                          <span className="text-base font-bold text-[var(--text)]">
+                            {l.ok ? "✓ Pass" : "⚠ Problem"} — {l.label}
+                          </span>
+                          <span className="block text-sm text-[var(--text)]">
+                            {l.text}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+              <div className="mt-4">
+                <p className="flex items-baseline justify-between gap-2 text-base font-extrabold text-[var(--text)]">
+                  Document errors
+                  <span
+                    className="text-xs font-bold"
+                    style={{
+                      color:
+                        docProblemCount > 0
+                          ? "var(--danger)"
+                          : "var(--ok)",
+                    }}
+                  >
+                    {docProblemCount === 0
+                      ? "0 problems"
+                      : `${docProblemCount} problem${docProblemCount > 1 ? "s" : ""}`}
+                  </span>
+                </p>
+                {result.docErrors.length > 0 ? (
+                  <div
+                    className="mt-1.5 rounded-xl border px-3 py-2"
+                    style={{
+                      borderColor: "var(--danger-border)",
+                      backgroundColor: "var(--danger-bg)",
+                    }}
+                  >
+                    <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--text)]">
+                      {result.docErrors.map((e) => (
+                        <li key={e}>{e}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {result.docCheckNote ? (
+                  <p
+                    className="mt-2 rounded-xl border px-3 py-2 text-base font-semibold text-[var(--text)]"
+                    style={{
+                      borderColor: "var(--warn-border)",
+                      backgroundColor: "var(--warn-bg)",
+                    }}
+                  >
+                    ⚠ Document check incomplete: {result.docCheckNote} The
+                    file was not confirmed clean.
+                  </p>
+                ) : null}
+                {result.docErrors.length === 0 && !result.docCheckNote ? (
+                  <p
+                    className="mt-1.5 text-base font-semibold"
+                    style={{ color: "var(--ok)" }}
+                  >
+                    ✓ No document errors found (no #REF!, no blank header
+                    fields, invoice numbers match).
+                  </p>
+                ) : null}
+              </div>
+              <div className="mt-4">
+                <p className="text-base font-extrabold text-[var(--text)]">
+                  Figures that will fill the Final figures
+                </p>
+                <table className="mt-1.5 w-full border-collapse text-left">
+                  <tbody>
+                    {FIELD_DEFS.map((def) => {
+                      const v = result.figures[def.key];
+                      return (
+                        <tr
+                          key={def.key}
+                          className="border-b border-[var(--hairline)] last:border-b-0"
+                        >
+                          <th
+                            scope="row"
+                            className="py-1.5 pr-2 text-sm font-semibold text-[var(--text)]"
+                          >
+                            {def.label}
+                            {def.unit ? (
+                              <span className="font-normal text-[var(--dim)]">
+                                {" "}
+                                ({def.unit})
+                              </span>
+                            ) : null}
+                          </th>
+                          <td className="num py-1.5 text-right text-base text-[var(--text)]">
+                            {v != null ? (
+                              fmtVal(parseNum(v), def.decimals)
+                            ) : (
+                              <span className="font-semibold text-[var(--danger)]">
+                                Not found — typed value kept
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {fileOrderNum != null ? (
+                <div
+                  className="mt-4 rounded-xl border px-3 py-2"
+                  style={{
+                    borderColor: orderDiffers
+                      ? "var(--warn-border)"
+                      : "var(--border)",
+                    backgroundColor: orderDiffers
+                      ? "var(--warn-bg)"
+                      : "var(--surface-alt)",
                   }}
                 >
-                  <span className="text-base font-bold text-[var(--text)]">
-                    {l.ok ? "✓ Pass" : "⚠ Problem"} — {l.label}
-                  </span>
-                  <span className="block text-sm text-[var(--text)]">{l.text}</span>
-                </li>
-              ))}
-            </ul>
-            {result.docErrors.length > 0 ? (
-              <div
-                className="mt-3 rounded-xl border px-3 py-2"
-                style={{
-                  borderColor: "var(--danger-border)",
-                  backgroundColor: "var(--danger-bg)",
-                }}
-              >
-                <p className="text-base font-bold text-[var(--text)]">
-                  ✗ Document errors in the file
-                </p>
-                <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-[var(--text)]">
-                  {result.docErrors.map((e) => (
-                    <li key={e}>{e}</li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            {result.docCheckNote ? (
-              <p
-                className="mt-3 rounded-xl border px-3 py-2 text-base font-semibold text-[var(--text)]"
-                style={{
-                  borderColor: "var(--warn-border)",
-                  backgroundColor: "var(--warn-bg)",
-                }}
-              >
-                ⚠ Document check incomplete: {result.docCheckNote} The file
-                was not confirmed clean.
-              </p>
-            ) : null}
-            {result.docErrors.length === 0 && !result.docCheckNote ? (
-              <p className="mt-3 text-base font-semibold" style={{ color: "var(--ok)" }}>
-                ✓ No document errors found (no #REF!, no blank header fields,
-                invoice numbers match).
-              </p>
-            ) : null}
-            <div className="mt-4 flex flex-col gap-2">
+                  {orderDiffers ? (
+                    <>
+                      <p className="text-base font-bold text-[var(--text)]">
+                        Order qty: file says {fmtVal(fileOrderNum, 0)} — you
+                        typed{" "}
+                        {typedOrderNum != null
+                          ? fmtVal(typedOrderNum, 0)
+                          : "nothing"}
+                        .
+                      </p>
+                      <p className="mt-0.5 text-sm text-[var(--dim)]">
+                        The file only fills the Final figures. Which order
+                        qty should be kept?
+                      </p>
+                      <div
+                        role="radiogroup"
+                        aria-label="Which order qty to keep"
+                        className="mt-2 flex flex-col gap-2"
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={orderChoice === "typed"}
+                          onClick={() => setOrderChoice("typed")}
+                          className="min-h-[48px] rounded-[10px] border px-3 py-2 text-left text-base font-semibold"
+                          style={{
+                            borderColor:
+                              orderChoice === "typed"
+                                ? "var(--accent)"
+                                : "var(--border)",
+                            backgroundColor:
+                              orderChoice === "typed"
+                                ? "var(--accent-tint)"
+                                : "var(--surface)",
+                            color: "var(--text)",
+                          }}
+                        >
+                          {orderChoice === "typed" ? "✓ " : ""}Keep my typed
+                          order qty:{" "}
+                          {typedOrderNum != null
+                            ? fmtVal(typedOrderNum, 0)
+                            : "blank"}
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={orderChoice === "file"}
+                          onClick={() => setOrderChoice("file")}
+                          className="min-h-[48px] rounded-[10px] border px-3 py-2 text-left text-base font-semibold"
+                          style={{
+                            borderColor:
+                              orderChoice === "file"
+                                ? "var(--accent)"
+                                : "var(--border)",
+                            backgroundColor:
+                              orderChoice === "file"
+                                ? "var(--accent-tint)"
+                                : "var(--surface)",
+                            color: "var(--text)",
+                          }}
+                        >
+                          {orderChoice === "file" ? "✓ " : ""}Use the file
+                          order qty: {fmtVal(fileOrderNum, 0)}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-base text-[var(--text)]">
+                      Order qty: the file says {fmtVal(fileOrderNum, 0)} —
+                      same as your typed order qty. Your typed order qty is
+                      kept.
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+        <div className="border-t border-[var(--border)] bg-[var(--surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {result.recognised ? (
+            <div className="flex flex-col gap-2">
               <button
                 type="button"
-                onClick={onConfirm}
+                onClick={() => onConfirm(orderChoice)}
                 className="btn-primary min-h-[52px] rounded-[10px] px-5 py-3 text-lg font-bold"
               >
                 Use these figures
@@ -1029,8 +1311,16 @@ function DetailConfirmDialog({
                 Cancel — keep my typed figures
               </button>
             </div>
-          </>
-        )}
+          ) : (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="btn-primary min-h-[52px] w-full rounded-[10px] px-5 py-3 text-lg font-bold"
+            >
+              OK — keep my typed figures
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -1156,6 +1446,23 @@ export function App() {
     result: DetailResult;
     source: string;
   } | null>(null);
+  // Changed-field highlighting: every field an upload fills or changes
+  // keeps a visible old → new note until the user edits it by hand.
+  const [finHighlights, setFinHighlights] = useState<
+    Partial<Record<FigureKey, { old: string; next: string }>>
+  >({});
+  const [dummyHighlights, setDummyHighlights] = useState<
+    Partial<Record<FigureKey, { old: string; next: string }>>
+  >({});
+  const [orderHighlight, setOrderHighlight] = useState<{
+    old: string;
+    next: string;
+  } | null>(null);
+  const [changeNotes, setChangeNotes] = useState<string[]>([]);
+  const [layoutNotice, setLayoutNotice] = useState<{
+    factory: string;
+    sheet: string;
+  } | null>(null);
   const [pendingLayout, setPendingLayout] = useState<FactoryLayout | null>(null);
   const [detailResult, setDetailResult] = useState<DetailResult | null>(null);
   const [savedDetailSummary, setSavedDetailSummary] = useState("");
@@ -1176,6 +1483,153 @@ export function App() {
     () => analyze(poNumber, factory, orderQty, toleranceNum, dummy, fin),
     [poNumber, factory, orderQty, toleranceNum, dummy, fin],
   );
+
+  // ----- detail-check status --------------------------------------------------
+  // What the detail check / document scan found, whether it came from a
+  // file confirmed in this session or from a saved check's summary.
+  const detailStatus = useMemo(() => {
+    if (detailResult) {
+      return {
+        ran: true,
+        problems: detailResult.lines
+          .filter((l) => !l.ok)
+          .map((l) => `${l.label}: ${l.text}`),
+        docErrors: detailResult.docErrors,
+        docIncomplete: detailResult.docCheckNote,
+        unchecked: detailResult.uncheckedSheets,
+        multiSheetNote: detailResult.multiSheetNote,
+      };
+    }
+    if (savedDetailSummary.trim() !== "") {
+      const problems: string[] = [];
+      const docErrors: string[] = [];
+      let docIncomplete: string | null = null;
+      let multiSheetNote: string | null = null;
+      for (const line of savedDetailSummary.split("\n")) {
+        if (line.startsWith("PROBLEM: ")) problems.push(line.slice(9));
+        else if (line.startsWith("Document error: ")) {
+          docErrors.push(line.slice(16));
+        } else if (line.startsWith("Document check incomplete: ")) {
+          docIncomplete = line.slice(27);
+        } else if (line.startsWith("This file has ")) {
+          multiSheetNote = line;
+        }
+      }
+      return {
+        ran: true,
+        problems,
+        docErrors,
+        docIncomplete,
+        unchecked: multiSheetNote ? ["—"] : [],
+        multiSheetNote,
+      };
+    }
+    return {
+      ran: false,
+      problems: [] as string[],
+      docErrors: [] as string[],
+      docIncomplete: null as string | null,
+      unchecked: [] as string[],
+      multiSheetNote: null as string | null,
+    };
+  }, [detailResult, savedDetailSummary]);
+
+  // ----- effective verdict ------------------------------------------------------
+  // Priority order: (i) a detail-check Problem, a detail check that was
+  // not run, unchecked style sheets, or a short shipment beyond
+  // tolerance → Hold. (ii) Document errors block "OK to proceed": with
+  // changed figures → Amend booking + "Corrected file required"; with
+  // matching figures → Hold. (iii) OK only when the summary figures,
+  // the detail check and the document scan all pass. A skipped or
+  // failed check never makes the verdict less strict.
+  const effective = useMemo(() => {
+    const base = analysis;
+    let verdict: Verdict = base.verdict;
+    const holdReasons: string[] = [];
+    let shortHeading = false;
+    if (base.verdict !== "incomplete") {
+      if (!detailStatus.ran) {
+        holdReasons.push(
+          "Detail check not run yet — upload the final packing list file with the Final figures and confirm the detail check before handover.",
+        );
+      }
+      for (const p of detailStatus.problems) {
+        holdReasons.push(`Detail check problem — ${p}`);
+      }
+      if (detailStatus.unchecked.length > 0) {
+        holdReasons.push(
+          detailStatus.multiSheetNote ??
+            "Some style sheets in the file were NOT checked.",
+        );
+      }
+      if (base.shortBeyond) {
+        holdReasons.push(
+          `Short shipment — buyer confirmation required for the balance of ${fmtVal(base.shortBalance, 0)} pcs before handover.`,
+        );
+        shortHeading =
+          detailStatus.ran &&
+          detailStatus.problems.length === 0 &&
+          detailStatus.unchecked.length === 0;
+      }
+      if (
+        detailStatus.docIncomplete &&
+        detailStatus.docErrors.length === 0
+      ) {
+        holdReasons.push(
+          `Document check incomplete: ${detailStatus.docIncomplete} The file was not confirmed clean.`,
+        );
+      }
+      if (holdReasons.length > 0) {
+        verdict = "hold";
+      } else if (detailStatus.docErrors.length > 0) {
+        verdict = base.anyChange ? "amend" : "hold";
+      }
+    }
+    let reasons: string[];
+    if (verdict === "ok") {
+      reasons = [
+        "All figures match the dummy / booking figures.",
+        "Final ship qty is not more than the order qty.",
+        "Detail check passed and the document scan found no errors.",
+      ];
+    } else if (verdict === "incomplete") {
+      reasons = base.reasons;
+    } else if (verdict === "hold") {
+      reasons = [
+        ...holdReasons,
+        ...base.reasons.filter((r) => !holdReasons.includes(r)),
+      ];
+      if (detailStatus.docErrors.length > 0) {
+        reasons.push(
+          "Corrected file required — the packing list file has document errors (see the detail check).",
+        );
+      }
+    } else if (verdict === "amend") {
+      reasons = [
+        ...(detailStatus.docErrors.length > 0
+          ? [
+              "Corrected file required — the packing list file has document errors (see the detail check).",
+            ]
+          : []),
+        ...base.reasons,
+      ];
+    } else {
+      reasons = base.reasons.length > 0 ? base.reasons : base.issues.map((i) => i.text);
+    }
+    const strip = (s: string) => s.replace(/\.+$/, "");
+    const reasonLine =
+      verdict === "hold"
+        ? `Hold because: ${reasons.map(strip).join("; ")}.`
+        : verdict === "amend"
+          ? `Amend booking because: ${reasons.map(strip).join("; ")}.`
+          : null;
+    const correctionPending =
+      detailStatus.docErrors.length > 0 ||
+      detailStatus.problems.length > 0 ||
+      detailStatus.docIncomplete != null ||
+      detailStatus.unchecked.length > 0;
+    return { verdict, reasons, reasonLine, shortHeading, correctionPending };
+  }, [analysis, detailStatus]);
 
   // Autosave the typed inputs on this device.
   useEffect(() => {
@@ -1263,14 +1717,15 @@ export function App() {
     finalCbm: parseNum(fin.cbm),
     finalNetWeight: parseNum(fin.netWeight),
     finalGrossWeight: parseNum(fin.grossWeight),
-    verdict: analysis.verdict,
+    verdict: effective.verdict,
     reasons:
-      analysis.verdict === "ok"
+      effective.verdict === "ok"
         ? [
             "All figures match the dummy / booking figures.",
             "Final ship qty is not more than the order qty.",
+            "Detail check passed and the document scan found no errors.",
           ]
-        : analysis.reasons,
+        : effective.reasons,
     detailSummary: detailResult?.summaryText ?? savedDetailSummary,
     containerType,
     containerCount: parseNum(containerCount),
@@ -1393,19 +1848,24 @@ export function App() {
       setTolerancePct(String(c.tolerancePct));
       setOrderQty(numToStr(c.orderQty));
       setDummy({
-        shipQty: numToStr(c.dummyShipQty),
-        cartons: numToStr(c.dummyCartons),
-        cbm: numToStr(c.dummyCbm),
-        netWeight: numToStr(c.dummyNetWeight),
-        grossWeight: numToStr(c.dummyGrossWeight),
+        shipQty: numToStrDec(c.dummyShipQty, 0),
+        cartons: numToStrDec(c.dummyCartons, 0),
+        cbm: numToStrDec(c.dummyCbm, 2),
+        netWeight: numToStrDec(c.dummyNetWeight, 2),
+        grossWeight: numToStrDec(c.dummyGrossWeight, 2),
       });
       setFin({
-        shipQty: numToStr(c.finalShipQty),
-        cartons: numToStr(c.finalCartons),
-        cbm: numToStr(c.finalCbm),
-        netWeight: numToStr(c.finalNetWeight),
-        grossWeight: numToStr(c.finalGrossWeight),
+        shipQty: numToStrDec(c.finalShipQty, 0),
+        cartons: numToStrDec(c.finalCartons, 0),
+        cbm: numToStrDec(c.finalCbm, 2),
+        netWeight: numToStrDec(c.finalNetWeight, 2),
+        grossWeight: numToStrDec(c.finalGrossWeight, 2),
       });
+      setFinHighlights({});
+      setDummyHighlights({});
+      setOrderHighlight(null);
+      setChangeNotes([]);
+      setLayoutNotice(null);
       setLoadedId(c.id);
       setDetailResult(null);
       setSavedDetailSummary(c.detailSummary ?? "");
@@ -1540,7 +2000,8 @@ export function App() {
     },
   });
 
-  // Save a pending factory layout as soon as a factory name is present.
+  // Save a pending factory layout as soon as a factory name is present,
+  // and say so — with a Forget option — instead of saving silently.
   useEffect(() => {
     if (!pendingLayout) return;
     const f = factory.trim();
@@ -1549,6 +2010,7 @@ export function App() {
       factory: f,
       layoutJson: JSON.stringify(pendingLayout),
     });
+    setLayoutNotice({ factory: f, sheet: pendingLayout.sheetName });
     setPendingLayout(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingLayout, factory]);
@@ -1562,7 +2024,7 @@ export function App() {
       return `Excess over order: +${fmtVal(analysis.excessPcs, 0)} pcs (${fmtPct(analysis.excessPct)})`;
     }
     if (analysis.excessPcs < 0) {
-      return `Under order by ${fmtVal(Math.abs(analysis.excessPcs), 0)} pcs (${fmtPct(analysis.excessPct)})`;
+      return `Short by ${fmtVal(Math.abs(analysis.excessPcs), 0)} pcs — balance of ${fmtVal(Math.abs(analysis.excessPcs), 0)} pcs not shipped (${fmtPct(analysis.excessPct)})`;
     }
     return "Ship qty is exactly the order qty (no excess)";
   }, [analysis]);
@@ -1623,10 +2085,20 @@ export function App() {
   }, [signature]);
 
   // ----- email drafts -----------------------------------------------------------
+  const shortLine = useMemo(() => {
+    if (analysis.shortBalance <= 0) return null;
+    return analysis.shortBeyond
+      ? `Short shipment — buyer confirmation required for the balance of ${fmtVal(analysis.shortBalance, 0)} pcs before handover.`
+      : `Short shipment within tolerance — the balance of ${fmtVal(analysis.shortBalance, 0)} pcs was not shipped.`;
+  }, [analysis]);
+
   const draftA = useMemo(() => {
     const po = poNumber.trim() || "—";
     const fac = factory.trim() || "—";
-    if (analysis.verdict === "ok") {
+    // The heading always matches the body state: a correction request
+    // when a correction is pending, an amendment request only when the
+    // booking figures actually changed, a hold notice on Hold.
+    if (effective.verdict === "ok" && !effective.correctionPending) {
       return [
         `Subject: Packing list confirmed – PO ${po} – ${fac}`,
         "",
@@ -1639,29 +2111,53 @@ export function App() {
         diffTableText,
         "",
         "Thank you.",
+        ...(shortLine ? ["", shortLine] : []),
         "",
         "Handover will proceed after buyer approval of the final figures.",
-        ...(detailResult?.correctionParagraph
-          ? ["", detailResult.correctionParagraph]
-          : []),
         signOff,
       ].join("\n");
     }
+    const subject = effective.correctionPending
+      ? `Packing list correction required – PO ${po} – ${fac}`
+      : effective.verdict === "amend"
+        ? `Booking amendment request – PO ${po} – ${fac}`
+        : effective.verdict === "hold"
+          ? `Shipment on hold – PO ${po} – ${fac}`
+          : `Packing list check – PO ${po} – ${fac}`;
+    const intro: string[] = [];
+    // Exactly one opening instruction, matching the verdict state: a
+    // Hold draft never also tells the factory to amend the booking
+    // (the difference table and correction paragraph below carry the
+    // details); an Amend draft leads with the amendment request.
+    if (effective.verdict === "hold") {
+      intro.push(
+        `Please do not hand over the shipment for PO ${po} (${fac}) yet.`,
+      );
+    } else if (analysis.anyChange) {
+      intro.push(
+        `Please amend the sea-shipment booking for PO ${po} (${fac}, buyer ${buyer.trim() || "Payperwear"}). The booking was made with the dummy packing list figures, but the final packing list figures are different.`,
+      );
+    }
+    if (effective.correctionPending) {
+      intro.push(
+        "The packing list file also needs correction and must be resent before handover — the items to correct are listed below.",
+      );
+    }
     return [
-      `Subject: Booking amendment request – PO ${po} – ${fac}`,
+      `Subject: ${subject}`,
       "",
       "Dear Merchandiser,",
       "",
-      `Please amend the sea-shipment booking for PO ${po} (${fac}, buyer ${buyer.trim() || "Payperwear"}). The booking was made with the dummy packing list figures, but the final packing list figures are different.`,
+      ...intro,
       "",
       ...headerLines,
       "",
       "Difference table (final vs booking):",
       diffTableText,
       "",
-      `Verdict: ${VERDICT_LABELS[analysis.verdict]}`,
-      "",
-      "Please amend the booking to the final figures and confirm the amended booking before handover. Thank you.",
+      `Verdict: ${VERDICT_LABELS[effective.verdict]}`,
+      ...(effective.reasonLine ? [effective.reasonLine] : []),
+      ...(shortLine ? ["", shortLine] : []),
       "",
       "Handover will proceed after buyer approval of the final figures.",
       ...(detailResult?.correctionParagraph
@@ -1669,11 +2165,24 @@ export function App() {
         : []),
       signOff,
     ].join("\n");
-  }, [analysis, poNumber, factory, buyer, headerLines, diffTableText, signOff, detailResult]);
+  }, [analysis, effective, shortLine, poNumber, factory, buyer, headerLines, diffTableText, signOff, detailResult]);
 
   const draftB = useMemo(() => {
     const po = poNumber.trim() || "—";
     const fac = factory.trim() || "—";
+    // While a factory correction is pending, approval is stated as
+    // subject to the corrected file — never a plain "OK to proceed".
+    const approvalLine = effective.correctionPending
+      ? "Approval is subject to the factory's corrected file — please treat any approval as conditional until the corrected packing list is received and checked."
+      : effective.verdict === "hold" &&
+          analysis.excessPcs != null &&
+          analysis.excessPcs > 0
+        ? "The final ship qty is over the order qty. Please confirm your approval covers the final figures, including the excess, before handover."
+        : effective.verdict === "hold"
+          ? "This shipment is on hold — please do not approve handover yet."
+          : effective.verdict === "tolerance"
+            ? "The excess over order is within our tolerance. Please confirm approval so the shipment can proceed."
+            : "Please confirm approval of these final figures. Thank you.";
     return [
       `Subject: Booking approval request – PO ${po} – ${fac}`,
       "",
@@ -1686,15 +2195,13 @@ export function App() {
       "Difference table (final vs booking):",
       diffTableText,
       "",
-      `Verdict: ${VERDICT_LABELS[analysis.verdict]}`,
-      analysis.verdict === "hold"
-        ? "The final ship qty is over the order qty. Please confirm your approval covers the final figures, including the excess, before handover."
-        : analysis.verdict === "tolerance"
-          ? "The excess over order is within our tolerance. Please confirm approval so the shipment can proceed."
-          : "Please confirm approval of these final figures. Thank you.",
+      `Verdict: ${VERDICT_LABELS[effective.verdict]}`,
+      ...(effective.reasonLine ? [effective.reasonLine] : []),
+      approvalLine,
+      ...(shortLine ? ["", shortLine] : []),
       signOff,
     ].join("\n");
-  }, [analysis, poNumber, factory, headerLines, diffTableText, signOff]);
+  }, [analysis, effective, shortLine, poNumber, factory, headerLines, diffTableText, signOff]);
 
   useEffect(() => {
     if (!emailAEdited) setEmailA(draftA);
@@ -1710,11 +2217,12 @@ export function App() {
       .join(", ");
     return [
       `Packing list check – PO ${poNumber.trim() || "—"} (${factory.trim() || "—"})`,
-      `Verdict: ${VERDICT_LABELS[analysis.verdict]}`,
+      `Verdict: ${VERDICT_LABELS[effective.verdict]}`,
+      ...(effective.reasonLine ? [effective.reasonLine] : []),
       diffs ? `Changes: ${diffs}` : "Changes: none – all figures match",
       excessLine,
     ].join("\n");
-  }, [analysis, poNumber, factory, excessLine]);
+  }, [analysis, effective, poNumber, factory, excessLine]);
 
   const reportText = useMemo(() => {
     const lines: string[] = [
@@ -1724,13 +2232,15 @@ export function App() {
       "",
       diffTableText,
       "",
-      `VERDICT: ${VERDICT_LABELS[analysis.verdict].toUpperCase()}`,
+      `VERDICT: ${VERDICT_LABELS[effective.verdict].toUpperCase()}`,
     ];
-    if (analysis.verdict === "ok") {
+    if (effective.reasonLine) lines.push(effective.reasonLine);
+    if (effective.verdict === "ok") {
       lines.push("- All figures match the dummy / booking figures.");
       lines.push("- Final ship qty is not more than the order qty.");
+      lines.push("- Detail check passed and the document scan found no errors.");
     } else {
-      for (const r of analysis.reasons) lines.push(`- ${r}`);
+      for (const r of effective.reasons) lines.push(`- ${r}`);
     }
     if (analysis.issues.some((i) => !i.blocking)) {
       lines.push("", "WARNINGS:");
@@ -1754,7 +2264,7 @@ export function App() {
       for (const l of detailText.split("\n")) lines.push(`- ${l}`);
     }
     return lines.join("\n");
-  }, [analysis, headerLines, diffTableText, fit, detailResult, savedDetailSummary]);
+  }, [analysis, effective, headerLines, diffTableText, fit, detailResult, savedDetailSummary]);
 
   // ----- handlers ---------------------------------------------------------------
   const copyText = async (text: string, which: string) => {
@@ -1889,6 +2399,7 @@ export function App() {
             finalShipQty: parseNum(fin.shipQty),
             finalCbm: parseNum(fin.cbm),
             invoiceNo: invoiceNo || null,
+            poNumber: poNumber || null,
           },
           savedLayoutForFactory,
         );
@@ -1920,19 +2431,61 @@ export function App() {
     }
   };
 
-  const confirmDetail = () => {
+  const confirmDetail = (orderChoice: "typed" | "file") => {
     if (!pendingDetail) return;
     const { result } = pendingDetail;
     if (result.recognised) {
-      setFin((prev) => ({
-        shipQty: result.figures.shipQty ?? prev.shipQty,
-        cartons: result.figures.cartons ?? prev.cartons,
-        cbm: result.figures.cbm ?? prev.cbm,
-        netWeight: result.figures.netWeight ?? prev.netWeight,
-        grossWeight: result.figures.grossWeight ?? prev.grossWeight,
-      }));
-      if (result.orderQty) setOrderQty(result.orderQty);
-      if (result.poNumber) setPoNumber(result.poNumber);
+      // Fill the Final figures only, and record every change so it is
+      // visibly highlighted with its old → new values — nothing an
+      // upload does is silent.
+      const notes: string[] = [];
+      const highlights: Partial<
+        Record<FigureKey, { old: string; next: string }>
+      > = {};
+      const nextFin: FigureSet = { ...fin };
+      for (const def of FIELD_DEFS) {
+        const raw = result.figures[def.key];
+        if (raw == null) continue;
+        const formatted = formatFigureValue(def, raw);
+        if (formatted !== fin[def.key]) {
+          highlights[def.key] = { old: fin[def.key], next: formatted };
+          notes.push(
+            `${def.label}: ${fin[def.key] === "" ? "blank" : fmtVal(parseNum(fin[def.key]), def.decimals)} → ${fmtVal(parseNum(formatted), def.decimals)} (from the file)`,
+          );
+        }
+        nextFin[def.key] = formatted;
+      }
+      setFin(nextFin);
+      setFinHighlights(highlights);
+      // The typed Order qty is never overwritten by a file: it changes
+      // only when the user picked the file's value in the dialog.
+      if (result.orderQty) {
+        const fileOrderNum = parseNum(result.orderQty);
+        const fileOrderStr =
+          fileOrderNum != null
+            ? String(Math.round(fileOrderNum))
+            : result.orderQty;
+        if (fileOrderStr !== orderQty) {
+          if (orderChoice === "file") {
+            setOrderQty(fileOrderStr);
+            setOrderHighlight({ old: orderQty, next: fileOrderStr });
+            notes.push(
+              `Order qty: ${orderQty === "" ? "blank" : fmtVal(parseNum(orderQty), 0)} → ${fmtVal(fileOrderNum, 0)} (file value — you chose it in the dialog)`,
+            );
+          } else {
+            notes.push(
+              `Order qty kept as you typed it: ${fmtVal(parseNum(orderQty), 0)} pcs (the file says ${fmtVal(fileOrderNum, 0)} pcs)`,
+            );
+          }
+        }
+      }
+      if (result.poNumber && result.poNumber.trim() !== poNumber.trim()) {
+        notes.push(
+          `PO number: ${poNumber.trim() === "" ? "blank" : poNumber.trim()} → ${result.poNumber.trim()} (from the file)`,
+        );
+        setPoNumber(result.poNumber);
+      }
+      setChangeNotes(notes);
       setDetailResult(result);
       setSavedDetailSummary("");
       // Remember this factory's layout for next time (the confirm screen
@@ -1976,14 +2529,51 @@ export function App() {
   const confirmImport = () => {
     if (!pendingImport) return;
     const { target, parsed } = pendingImport;
-    if (target === "dummy") {
-      setDummy((prev) => ({ ...prev, ...parsed.figures }));
-    } else {
-      setFin((prev) => ({ ...prev, ...parsed.figures }));
+    const current = target === "dummy" ? dummy : fin;
+    const notes: string[] = [];
+    const highlights: Partial<
+      Record<FigureKey, { old: string; next: string }>
+    > = {};
+    const nextSet: FigureSet = { ...current };
+    for (const def of FIELD_DEFS) {
+      const raw = parsed.figures[def.key];
+      if (raw == null) continue;
+      const formatted = formatFigureValue(def, raw);
+      if (formatted !== current[def.key]) {
+        highlights[def.key] = { old: current[def.key], next: formatted };
+        notes.push(
+          `${def.label}: ${current[def.key] === "" ? "blank" : fmtVal(parseNum(current[def.key]), def.decimals)} → ${fmtVal(parseNum(formatted), def.decimals)} (from ${pendingImport.source})`,
+        );
+      }
+      nextSet[def.key] = formatted;
     }
-    if (parsed.orderQty) setOrderQty(parsed.orderQty);
-    if (parsed.poNumber) setPoNumber(parsed.poNumber);
-    if (parsed.factory) setFactory(parsed.factory);
+    if (target === "dummy") {
+      setDummy(nextSet);
+      setDummyHighlights(highlights);
+    } else {
+      setFin(nextSet);
+      setFinHighlights(highlights);
+    }
+    if (parsed.orderQty && parsed.orderQty !== orderQty) {
+      notes.push(
+        `Order qty: ${orderQty === "" ? "blank" : fmtVal(parseNum(orderQty), 0)} → ${fmtVal(parseNum(parsed.orderQty), 0)} (from ${pendingImport.source})`,
+      );
+      setOrderQty(parsed.orderQty);
+      setOrderHighlight({ old: orderQty, next: parsed.orderQty });
+    }
+    if (parsed.poNumber && parsed.poNumber.trim() !== poNumber.trim()) {
+      notes.push(
+        `PO number: ${poNumber.trim() === "" ? "blank" : poNumber.trim()} → ${parsed.poNumber.trim()} (from ${pendingImport.source})`,
+      );
+      setPoNumber(parsed.poNumber);
+    }
+    if (parsed.factory && parsed.factory.trim() !== factory.trim()) {
+      notes.push(
+        `Factory: ${factory.trim() === "" ? "blank" : factory.trim()} → ${parsed.factory.trim()} (from ${pendingImport.source})`,
+      );
+      setFactory(parsed.factory);
+    }
+    setChangeNotes(notes);
     setUploadMsgs((m) => ({
       ...m,
       [target]: `Filled ${parsed.filledCount} figure(s) from ${pendingImport.source}. Please check the numbers above.`,
@@ -2006,6 +2596,11 @@ export function App() {
     setTolerancePct("0");
     setDummy(EMPTY_SET);
     setFin(EMPTY_SET);
+    setFinHighlights({});
+    setDummyHighlights({});
+    setOrderHighlight(null);
+    setChangeNotes([]);
+    setLayoutNotice(null);
     setDetailResult(null);
     setSavedDetailSummary("");
     setPendingLayout(null);
@@ -2147,39 +2742,31 @@ export function App() {
         };
     }
   };
-  const vs = verdictStyle(analysis.verdict);
+  // Colour honesty: the verdict card is green only when the verdict is
+  // OK and there is no warning or problem anywhere below it. Any
+  // warning — sanity, detail, document or non-blocking issue — takes
+  // the green fill away.
+  const warningCount =
+    detailWarnings.length +
+    analysis.sanityWarnings.length +
+    analysis.issues.filter((i) => !i.blocking).length;
+  const vs =
+    effective.verdict === "ok" && warningCount > 0
+      ? verdictStyle("tolerance")
+      : verdictStyle(effective.verdict);
   const factoryIsListed = FACTORIES.includes(factory);
 
-  const baseReasons =
-    analysis.verdict === "ok"
-      ? [
-          "All figures match the dummy / booking figures.",
-          "Final ship qty is not more than the order qty.",
-        ]
-      : analysis.reasons.length > 0
-        ? analysis.reasons
-        : analysis.issues.map((i) => i.text);
-  // A Hold card always says why it is on hold. When the packing-list
-  // detail check has not been run yet, that is stated on the card itself;
-  // the detail check never feeds the verdict, so skipping it can never
-  // make the verdict less strict — running it can only fill figures,
-  // which are then judged by the same rules.
-  const displayReasons =
-    analysis.verdict === "hold" &&
-    detailResult == null &&
-    savedDetailSummary === ""
-      ? [...baseReasons, "Hold — detail check not run yet."]
-      : baseReasons;
+  const displayReasons = effective.reasons;
 
   const verdictHeading =
-    analysis.verdict === "hold"
-      ? "Hold – excess over order, buyer approval must cover final figures"
-      : VERDICT_LABELS[analysis.verdict];
+    effective.verdict === "hold" && effective.shortHeading
+      ? `Short shipment — buyer confirmation required for the balance of ${fmtVal(analysis.shortBalance, 0)} pcs before handover`
+      : VERDICT_LABELS[effective.verdict];
 
   const inputCls =
-    "num mt-1.5 min-h-[46px] w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base font-semibold text-[var(--text)]";
+    "num mt-1.5 min-h-[48px] w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base font-semibold text-[var(--text)]";
   const textInputCls =
-    "mt-1.5 min-h-[46px] w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base font-semibold text-[var(--text)]";
+    "mt-1.5 min-h-[48px] w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base font-semibold text-[var(--text)]";
 
   const stepBadge = (n: number) => (
     <span
@@ -2226,18 +2813,19 @@ export function App() {
         className="no-print sticky top-0 z-40 border-b border-[var(--border)] backdrop-blur-md"
         style={{ backgroundColor: "var(--header-bg)" }}
       >
-        <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 md:max-w-6xl">
-          <div className="order-1 flex min-w-0 items-center gap-3">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 py-2.5 sm:px-4 md:max-w-6xl">
+          {/* Row 1: title + compact theme switch (pills ≥44px tall). */}
+          <div className="flex items-center gap-2.5">
             <span
               aria-hidden="true"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] text-[20px] font-extrabold text-white shadow-[var(--shadow-primary)]"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] text-[16px] font-extrabold text-white shadow-[var(--shadow-primary)] sm:h-10 sm:w-10 sm:text-[18px]"
               style={{ backgroundImage: "var(--primary-gradient)" }}
             >
               ✓
             </span>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h1
-                className="font-display truncate text-[19px] font-extrabold leading-tight sm:text-[22px]"
+                className="font-display truncate text-[17px] font-extrabold leading-tight sm:text-[22px]"
                 style={{ color: "var(--header-text)" }}
               >
                 Packing List Checker
@@ -2249,10 +2837,8 @@ export function App() {
                 PO {poNumber.trim() || "—"} • {factory.trim() || "No factory"}
               </p>
             </div>
-          </div>
-          <div className="order-3 flex w-full flex-wrap items-center justify-between gap-2.5 sm:order-2 sm:w-auto sm:justify-start">
             <span
-              className="inline-flex min-h-9 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[13px] font-semibold text-[var(--text)]"
+              className="hidden items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[13px] font-semibold text-[var(--text)] sm:inline-flex"
               aria-label={`Buyer: ${buyer.trim() || "Payperwear"}`}
             >
               <span
@@ -2262,16 +2848,10 @@ export function App() {
               />
               {buyer.trim() || "Payperwear"}
             </span>
-            <span
-              className="text-[13px] font-semibold"
-              style={{ color: "var(--header-dim)" }}
-            >
-              থিম / Theme
-            </span>
             <div
               role="radiogroup"
               aria-label="Theme"
-              className="inline-flex overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface-alt)] p-1"
+              className="inline-flex shrink-0 items-center overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface-alt)] p-0.5"
             >
               {(
                 [
@@ -2286,7 +2866,7 @@ export function App() {
                   role="radio"
                   aria-checked={theme === o.v}
                   onClick={() => setTheme(o.v)}
-                  className="min-h-9 rounded-full px-3 py-1.5 text-[13px] font-semibold"
+                  className="min-h-[44px] rounded-full px-2 py-1 text-[11px] font-semibold sm:px-3 sm:text-[13px]"
                   style={{
                     backgroundColor:
                       theme === o.v ? "var(--accent)" : "transparent",
@@ -2297,20 +2877,24 @@ export function App() {
                 </button>
               ))}
             </div>
+            <span
+              aria-hidden="true"
+              className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-[var(--accent)] sm:flex"
+              style={{ backgroundColor: "var(--accent-tint)" }}
+            >
+              {avatarInitial}
+            </span>
           </div>
-          <span
-            aria-hidden="true"
-            className="order-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-[var(--accent)] sm:order-3"
-            style={{ backgroundColor: "var(--accent-tint)" }}
-          >
-            {avatarInitial}
-          </span>
-          <div className="no-print order-4 flex w-full flex-wrap items-center gap-2">
+          {/* Row 2: actions. On phone only History / New check stay in the
+              header (Save and Download live in the Drafts step and the
+              sticky bar), so the header is exactly two rows and nothing
+              is wider than the viewport. */}
+          <div className="no-print flex flex-wrap items-center gap-2">
             {view === "history" ? (
               <button
                 type="button"
                 onClick={() => setView("check")}
-                className="btn-secondary min-h-10 rounded-[10px] px-3 py-2 text-sm font-semibold"
+                className="btn-secondary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold"
               >
                 ← Back to check
               </button>
@@ -2318,7 +2902,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setView("history")}
-                className="btn-secondary min-h-10 rounded-[10px] px-3 py-2 text-sm font-semibold"
+                className="btn-secondary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold"
               >
                 History · ইতিহাস
               </button>
@@ -2326,7 +2910,7 @@ export function App() {
             <button
               type="button"
               onClick={handleNew}
-              className="btn-secondary min-h-10 rounded-[10px] px-3 py-2 text-sm font-semibold"
+              className="btn-secondary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold"
             >
               New check
             </button>
@@ -2334,21 +2918,21 @@ export function App() {
               type="button"
               onClick={handleSave}
               disabled={saving}
-              className="btn-primary min-h-10 rounded-[10px] px-3 py-2 text-sm font-bold disabled:opacity-60"
+              className="btn-primary hidden min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-bold disabled:opacity-60 sm:inline-block"
             >
               {saving ? "Saving…" : "Save check"}
             </button>
             <button
               type="button"
               onClick={() => void downloadPdf()}
-              className="btn-secondary min-h-10 rounded-[10px] px-3 py-2 text-sm font-semibold"
+              className="btn-secondary hidden min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold sm:inline-block"
             >
               Download report (PDF)
             </button>
           </div>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-3xl px-4 pb-28 md:max-w-6xl md:pb-10">
+      <main className="mx-auto w-full max-w-3xl px-3 pb-28 sm:px-4 md:max-w-6xl md:pb-10">
         {view === "check" ? (
         <>
         <p className="no-print mt-5 hidden max-w-2xl text-[15px] text-[var(--dim)] md:block">
@@ -2384,7 +2968,7 @@ export function App() {
               }}
             />
           </div>
-          <ol className="mt-3 flex flex-wrap gap-1.5" aria-label="Steps">
+          <ol className="mt-1 flex items-center justify-between px-1" aria-label="Steps">
             {WIZARD_STEPS.map((s, i) => {
               const n = i + 1;
               const done = wizardDone[i] ?? false;
@@ -2397,27 +2981,27 @@ export function App() {
                     onClick={() => goStep(n)}
                     aria-current={current ? "step" : undefined}
                     aria-label={`Step ${n}: ${s.en}`}
-                    className="inline-flex min-h-9 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold disabled:opacity-50"
-                    style={{
-                      backgroundColor: done
-                        ? "var(--ok-bg)"
-                        : current
-                          ? "var(--accent-tint)"
-                          : "var(--surface)",
-                      borderColor: done
-                        ? "var(--ok-border)"
-                        : current
-                          ? "var(--accent)"
-                          : "var(--border)",
-                      color: done
-                        ? "var(--ok)"
-                        : current
-                          ? "var(--accent)"
-                          : "var(--dim)",
-                    }}
+                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full disabled:opacity-50"
                   >
-                    <span aria-hidden="true">{done ? "✓" : n}</span>
-                    {s.en}
+                    <span
+                      aria-hidden="true"
+                      className="flex items-center justify-center rounded-full text-[11px] font-extrabold"
+                      style={{
+                        width: current ? 26 : 14,
+                        height: current ? 26 : 14,
+                        backgroundColor: done
+                          ? "var(--ok)"
+                          : current
+                            ? "var(--accent)"
+                            : "var(--surface)",
+                        border: current || done
+                          ? "none"
+                          : "2px solid var(--border)",
+                        color: "#ffffff",
+                      }}
+                    >
+                      {current ? n : done ? "✓" : ""}
+                    </span>
                   </button>
                 </li>
               );
@@ -2508,13 +3092,28 @@ export function App() {
                 inputMode="decimal"
                 step="1"
                 value={orderQty}
-                onChange={(e) => setOrderQty(e.target.value)}
+                onChange={(e) => {
+                  setOrderQty(e.target.value);
+                  setOrderHighlight(null);
+                }}
                 placeholder="—"
                 className={`${inputCls} ${
                   orderQty.trim() === "" ? "border-[var(--danger)]" : ""
                 }`}
+                style={
+                  orderHighlight
+                    ? {
+                        borderColor: "var(--accent)",
+                        backgroundColor: "var(--accent-tint)",
+                      }
+                    : undefined
+                }
               />
-              {orderQty.trim() === "" ? (
+              {orderHighlight ? (
+                <p className="mt-1 text-xs font-bold text-[var(--accent)]">
+                  From file: {orderHighlight.old === "" ? "blank" : fmtVal(parseNum(orderHighlight.old), 0)} → {fmtVal(parseNum(orderHighlight.next), 0)}
+                </p>
+              ) : orderQty.trim() === "" ? (
                 <p className="mt-1 text-xs font-semibold text-[var(--danger)]">
                   Missing figure
                 </p>
@@ -2744,11 +3343,18 @@ export function App() {
             step={2}
             values={dummy}
             target="dummy"
-            onChange={(key, value) =>
-              setDummy((prev) => ({ ...prev, [key]: value }))
-            }
+            onChange={(key, value) => {
+              setDummy((prev) => ({ ...prev, [key]: value }));
+              setDummyHighlights((h) => {
+                if (!h[key]) return h;
+                const n = { ...h };
+                delete n[key];
+                return n;
+              });
+            }}
             onUpload={handleUpload}
             uploadMsg={uploadMsgs.dummy}
+            highlights={dummyHighlights}
           />
         </div>
         <div className={`mt-4 ${stepCls(3)}`}>
@@ -2759,11 +3365,18 @@ export function App() {
             step={3}
             values={fin}
             target="final"
-            onChange={(key, value) =>
-              setFin((prev) => ({ ...prev, [key]: value }))
-            }
+            onChange={(key, value) => {
+              setFin((prev) => ({ ...prev, [key]: value }));
+              setFinHighlights((h) => {
+                if (!h[key]) return h;
+                const n = { ...h };
+                delete n[key];
+                return n;
+              });
+            }}
             onUpload={handleUpload}
             uploadMsg={uploadMsgs.final}
+            highlights={finHighlights}
           />
         </div>
 
@@ -2817,7 +3430,7 @@ export function App() {
           <div className="mt-3 flex flex-col gap-4">
           <div className="flex flex-col gap-4 md:contents">
           <div
-            className={`rounded-[var(--radius)] border p-5 shadow-[var(--shadow)] ${stepCls(5)} md:z-10 md:order-1 md:sticky md:top-24`}
+            className={`rounded-[var(--radius)] border p-5 shadow-[var(--shadow)] ${stepCls(5)} md:order-1`}
             style={{ borderColor: vs.border, backgroundColor: vs.bg }}
             role="status"
             aria-label={`Verdict: ${verdictHeading}`}
@@ -2828,9 +3441,9 @@ export function App() {
                 className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] text-[22px] font-extrabold text-white"
                 style={{ backgroundColor: vs.tile }}
               >
-                {analysis.verdict === "ok"
+                {effective.verdict === "ok" && warningCount === 0
                   ? "✓"
-                  : analysis.verdict === "incomplete"
+                  : effective.verdict === "incomplete"
                     ? "…"
                     : "⚠"}
               </span>
@@ -2843,11 +3456,14 @@ export function App() {
                     color: vs.ink,
                   }}
                 >
-                  {analysis.verdict === "ok"
+                  {effective.verdict === "ok" && warningCount === 0
                     ? "All clear"
-                    : analysis.verdict === "amend" || analysis.verdict === "hold"
-                      ? "Action needed"
-                      : "Check needed"}
+                    : effective.verdict === "ok"
+                      ? "OK — with warnings"
+                      : effective.verdict === "amend" ||
+                          effective.verdict === "hold"
+                        ? "Action needed"
+                        : "Check needed"}
                   {" · সিদ্ধান্ত"}
                 </span>
                 <p className="font-display mt-2 text-[25px] font-extrabold leading-snug text-[var(--text)]">
@@ -2861,6 +3477,11 @@ export function App() {
                 </p>
               </div>
             </div>
+            {effective.reasonLine ? (
+              <p className="mt-3 text-base font-bold text-[var(--text)]">
+                {effective.reasonLine}
+              </p>
+            ) : null}
             <ul className="mt-3 list-disc space-y-1 pl-5 text-base text-[var(--text)]">
               {displayReasons.map((r) => (
                 <li key={r}>{r}</li>
@@ -2932,7 +3553,75 @@ export function App() {
                 বিস্তারিত যাচাই — from the uploaded packing list file
                 {detailResult ? "" : " (saved with this check)"}.
               </p>
+              {changeNotes.length > 0 ? (
+                <div
+                  className="mt-3 rounded-xl border px-3 py-2"
+                  style={{
+                    borderColor: "var(--accent)",
+                    backgroundColor: "var(--accent-tint)",
+                  }}
+                >
+                  <p className="text-base font-bold text-[var(--text)]">
+                    Filled / changed by the upload
+                  </p>
+                  <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-[var(--text)]">
+                    {changeNotes.map((n) => (
+                      <li key={n}>{n}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {layoutNotice ? (
+                <div
+                  className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2"
+                  style={{
+                    borderColor: "var(--border)",
+                    backgroundColor: "var(--surface-alt)",
+                  }}
+                  role="status"
+                >
+                  <p className="min-w-0 flex-1 text-base font-semibold text-[var(--text)]">
+                    Layout saved: {layoutNotice.factory} — sheet{" "}
+                    {layoutNotice.sheet}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteLayoutMutation.mutate(layoutNotice.factory);
+                      setLayoutNotice(null);
+                    }}
+                    className="min-h-[44px] rounded-[10px] px-3 py-2 text-sm font-bold text-[var(--danger)]"
+                    aria-label={`Forget the saved layout for ${layoutNotice.factory}`}
+                  >
+                    Undo / Forget
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLayoutNotice(null)}
+                    className="btn-secondary min-h-[44px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+                  >
+                    Keep
+                  </button>
+                </div>
+              ) : null}
               {detailResult ? (
+                <>
+                <p className="mt-3 text-base text-[var(--text)]">
+                  Sheet read:{" "}
+                  <span className="font-bold">{detailResult.sheetName}</span>
+                </p>
+                {detailResult.multiSheetNote ? (
+                  <p
+                    className="mt-2 rounded-xl border px-3 py-2 text-base font-bold text-[var(--text)]"
+                    style={{
+                      borderColor: "var(--warn-border)",
+                      backgroundColor: "var(--warn-bg)",
+                    }}
+                    role="alert"
+                  >
+                    ⚠ {detailResult.multiSheetNote}
+                  </p>
+                ) : null}
                 <ul className="mt-2 space-y-2 text-base text-[var(--text)]">
                   {detailResult.lines.map((l) => (
                     <li key={l.label} className="flex items-start gap-2.5">
@@ -2989,11 +3678,13 @@ export function App() {
                         <span className="font-bold">
                           ⚠ Document check incomplete:
                         </span>{" "}
-                        {detailResult.docCheckNote}
+                        {detailResult.docCheckNote} The file was not
+                        confirmed clean.
                       </span>
                     </li>
                   ) : null}
                 </ul>
+                </>
               ) : savedDetailSummary ? (
                 <pre className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">
                   {savedDetailSummary}
@@ -3016,7 +3707,87 @@ export function App() {
             <h2 className="font-display px-4 pt-4 text-lg font-bold text-[var(--text)]">
               Comparison
             </h2>
-            <div className="overflow-x-auto">
+            {/* Phone: stacked rows (label, Dummy → Final, difference chip) */}
+            <div className="md:hidden">
+              {analysis.rows.map((row) => (
+                <div
+                  key={row.def.key}
+                  className="border-b border-[var(--hairline)] px-4 py-3 last:border-b-0"
+                >
+                  <p className="text-base font-semibold text-[var(--text)]">
+                    {row.def.label}
+                    {row.def.unit ? (
+                      <span className="text-sm font-normal text-[var(--muted)]">
+                        {" "}
+                        ({row.def.unit})
+                      </span>
+                    ) : null}
+                  </p>
+                  <p className="num mt-0.5 text-base text-[var(--dim)]">
+                    Dummy {fmtVal(row.dummy, row.def.decimals)} →{" "}
+                    <span className="font-bold text-[var(--text)]">
+                      Final {fmtVal(row.final, row.def.decimals)}
+                    </span>
+                  </p>
+                  {row.diff == null ? (
+                    <span className="mt-1 inline-block rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-sm font-bold text-[var(--dim)]">
+                      —
+                    </span>
+                  ) : (
+                    <span
+                      className="mt-1 inline-block rounded-full px-2.5 py-1 text-sm font-bold"
+                      style={{
+                        color: row.changed ? "var(--neg-ink)" : "var(--ok)",
+                        backgroundColor: row.changed
+                          ? "var(--neg-bg)"
+                          : "var(--ok-bg)",
+                      }}
+                    >
+                      {fmtDiff(row.diff, row.def.decimals)} ·{" "}
+                      {row.changed ? "≠ Changed" : "✓ Match"}
+                    </span>
+                  )}
+                </div>
+              ))}
+              {analysis.excessPcs != null && analysis.excessPct != null ? (
+                <div className="px-4 py-3">
+                  <p className="text-base font-semibold text-[var(--text)]">
+                    Excess over order
+                    <span className="block text-sm font-normal text-[var(--muted)]">
+                      order qty {fmtVal(analysis.orderQtyNum, 0)} pcs · final{" "}
+                      {fmtVal(
+                        analysis.rows.find((r) => r.def.key === "shipQty")
+                          ?.final ?? null,
+                        0,
+                      )}{" "}
+                      pcs
+                    </span>
+                  </p>
+                  <span
+                    className="mt-1 inline-block rounded-full px-2.5 py-1 text-sm font-bold"
+                    style={{
+                      color:
+                        analysis.excessPcs > 0
+                          ? "var(--warn-ink)"
+                          : "var(--ok)",
+                      backgroundColor:
+                        analysis.excessPcs > 0
+                          ? "var(--warn-bg)"
+                          : "var(--ok-bg)",
+                    }}
+                  >
+                    {fmtDiff(analysis.excessPcs, 0)} pcs ·{" "}
+                    {fmtPct(analysis.excessPct)}
+                    {analysis.excessPcs > 0
+                      ? " · Excess"
+                      : analysis.excessPcs < 0
+                        ? " · Under order"
+                        : " · Exact"}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+            <div className="hidden overflow-x-auto md:block">
             <table className="mt-2 w-full min-w-[20rem] border-collapse text-left">
               <thead>
                 <tr className="border-y border-[var(--hairline)] text-xs uppercase tracking-wide text-[var(--muted)]">
@@ -3152,7 +3923,47 @@ export function App() {
               যাচাই — ratios that should stay almost the same between dummy and
               final. A big jump usually means a typing mistake.
             </p>
-            <div className="overflow-x-auto">
+            {/* Phone: simple stacked rows */}
+            <div className="md:hidden">
+              {analysis.sanity.map((s) => (
+                <div
+                  key={s.key}
+                  className="border-b border-[var(--hairline)] px-4 py-3 last:border-b-0"
+                  style={{
+                    backgroundColor: s.suspicious ? "var(--warn-bg)" : undefined,
+                  }}
+                >
+                  <p className="text-base font-semibold text-[var(--text)]">
+                    {s.label}
+                    <span className="text-sm font-normal text-[var(--muted)]">
+                      {" "}
+                      ({s.unit})
+                    </span>
+                  </p>
+                  <p className="num mt-0.5 text-base text-[var(--dim)]">
+                    {s.dummy == null ? "—" : s.dummy.toFixed(3)} →{" "}
+                    <span className="font-bold text-[var(--text)]">
+                      {s.final == null ? "—" : s.final.toFixed(3)}
+                    </span>
+                    {s.changePct != null ? (
+                      <span className="font-bold text-[var(--text)]">
+                        {" "}
+                        · {fmtPct(s.changePct)}
+                      </span>
+                    ) : null}
+                  </p>
+                  {s.suspicious ? (
+                    <p
+                      className="mt-0.5 text-sm font-bold"
+                      style={{ color: "var(--warn-ink)" }}
+                    >
+                      Possible typing mistake — please re-check.
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+            <div className="hidden overflow-x-auto md:block">
             <table className="mt-2 w-full min-w-[20rem] border-collapse text-left">
               <thead>
                 <tr className="border-y border-[var(--hairline)] text-xs uppercase tracking-wide text-[var(--muted)]">
@@ -3243,12 +4054,12 @@ export function App() {
             Drafts &amp; report
           </h2>
           <p className="text-sm text-[var(--dim)]">খসড়া ও রিপোর্ট</p>
-          <div className="no-print mt-3 flex flex-wrap gap-3">
+          <div className="no-print mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
             <button
               type="button"
               onClick={handleSave}
               disabled={saving}
-              className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-5 py-3 text-lg font-bold disabled:opacity-60"
+              className="btn-primary min-h-[52px] w-full rounded-[10px] px-5 py-3 text-lg font-bold disabled:opacity-60 sm:w-auto sm:flex-1"
             >
               {saving ? "Saving…" : "Save this check"}
               <span className="block text-xs font-semibold">এই চেকটি সেভ করুন</span>
@@ -3256,28 +4067,28 @@ export function App() {
             <button
               type="button"
               onClick={() => void downloadPdf()}
-              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
             >
               Download PDF report
             </button>
             <button
               type="button"
               onClick={downloadReport}
-              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
             >
               Download report (.txt)
             </button>
             <button
               type="button"
               onClick={() => void copyText(reportText, "report")}
-              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
             >
               {copied === "report" ? "Copied" : "Copy report"}
             </button>
             <button
               type="button"
               onClick={() => void copyText(whatsappText, "whatsapp")}
-              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
             >
               {copied === "whatsapp" ? "Copied" : "Copy WhatsApp summary"}
             </button>
@@ -3311,7 +4122,15 @@ export function App() {
           </p>
 
           <h3 className="mt-4 text-base font-bold text-[var(--text)]">
-            Draft A — to factory merchandiser (amend booking)
+            Draft A — to factory merchandiser (
+            {effective.correctionPending
+              ? "correction required"
+              : effective.verdict === "amend"
+                ? "amend booking"
+                : effective.verdict === "hold"
+                  ? "shipment on hold"
+                  : "confirm figures"}
+            )
           </h3>
           <label htmlFor="email-draft-a" className="sr-only">
             Email draft A text
@@ -3345,7 +4164,10 @@ export function App() {
             ) : null}
           </div>
 
-          <h3 className="mt-5 text-base font-bold text-[var(--text)]">
+        </section>
+
+        <section className={`no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(6)}`}>
+          <h3 className="text-base font-bold text-[var(--text)]">
             Draft B — to Payperwear, Prince / Arifur Rahman (booking approval)
           </h3>
           <label htmlFor="email-draft-b" className="sr-only">
@@ -3583,8 +4405,8 @@ export function App() {
             Past checks stay here after refresh. Tap one to open it again, and
             set its status as the shipment moves.
           </p>
-          <div className="mt-3 flex flex-wrap gap-3">
-            <div className="min-w-40 flex-1">
+          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+            <div className="w-full sm:min-w-40 sm:flex-1">
               <label htmlFor="history-search" className="sr-only">
                 Search history by PO or factory
               </label>
@@ -3597,7 +4419,7 @@ export function App() {
                 className={textInputCls}
               />
             </div>
-            <div>
+            <div className="w-full sm:w-auto">
               <label htmlFor="history-verdict-filter" className="sr-only">
                 Filter history by verdict
               </label>
@@ -3618,14 +4440,14 @@ export function App() {
             <button
               type="button"
               onClick={() => void exportHistoryExcel()}
-              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
             >
               Export to Excel
             </button>
             <button
               type="button"
               onClick={() => void exportWeeklySummary()}
-              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
             >
               Weekly summary (Excel)
             </button>
@@ -3649,9 +4471,12 @@ export function App() {
               No saved checks match your search or filter.
             </p>
           ) : (
-            <ul className="mt-3 divide-y divide-[var(--hairline)]">
+            <ul className="mt-3 space-y-3">
               {filteredHistory.map((item: HistoryItem) => (
-                <li key={item.id} className="py-2">
+                <li
+                  key={item.id}
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--surface-alt)] p-3"
+                >
                   <div className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
@@ -3741,7 +4566,7 @@ export function App() {
                       </span>
                     ) : null}
                   </div>
-                  <div className="mt-1 flex items-center gap-2 px-2">
+                  <div className="mt-2 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
                     <label
                       htmlFor={`status-${item.id}`}
                       className="text-sm font-semibold text-[var(--dim)]"
@@ -3757,7 +4582,7 @@ export function App() {
                           status: e.target.value as CheckStatus,
                         })
                       }
-                      className="min-h-11 flex-1 rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-2 py-1 text-sm font-semibold text-[var(--text)]"
+                      className="min-h-[48px] w-full flex-1 rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-2 py-1 text-base font-semibold text-[var(--text)] sm:min-h-11 sm:text-sm"
                     >
                       {STATUS_OPTIONS.map((s) => (
                         <option key={s.value} value={s.value}>
@@ -3912,6 +4737,7 @@ export function App() {
         <DetailConfirmDialog
           result={pendingDetail.result}
           source={pendingDetail.source}
+          typedOrderQty={orderQty}
           onConfirm={confirmDetail}
           onCancel={() => setPendingDetail(null)}
         />

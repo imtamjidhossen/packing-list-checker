@@ -65,8 +65,9 @@ function errorCode(raw: string): string | null {
   return m ? t.toUpperCase() : null;
 }
 
+// Dimension text accepts X, x, × or * as the separator ("57 X 37 X 32").
 const DIM_RE =
-  /(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/;
+  /(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/i;
 
 // ---------------------------------------------------------------------------
 // Detail checker types
@@ -110,6 +111,14 @@ export interface DetailFigures {
 export interface DetailResult {
   recognised: boolean;
   lines: DetailLine[];
+  // The packing-list sheet that was actually read, every style sheet
+  // detected in the file, and the style sheets that were NOT checked
+  // (only the first/packing sheet's rows are checked). A file with
+  // several style sheets is never silently treated as fully checked.
+  sheetName: string;
+  styleSheets: string[];
+  uncheckedSheets: string[];
+  multiSheetNote: string | null;
   docErrors: string[];
   // Set when part of the document scan could not be performed (a header
   // field not found, an invoice number with nothing to compare against).
@@ -312,6 +321,34 @@ function detectLayout(aoa: string[][], sheetName: string): FactoryLayout | null 
       else if (t === "w" || t === "width") layout.wCol = c;
       else if (t === "h" || t === "height") layout.hCol = c;
       else if (t.includes("cbm")) layout.cbmCol = c;
+    }
+    // Some factories leave the CTN QTY header cell blank (the CTN NO
+    // header is merged across the from/to columns). The carton quantity
+    // column is then the unlabelled column between the CTN NO columns
+    // and the first size column — infer it so the rows can still be
+    // summed instead of misread.
+    if (layout.cartonQtyCol < 0 && layout.fromCol >= 0) {
+      const sizeIdx = Object.values(layout.sizeCols);
+      if (sizeIdx.length > 0) {
+        const firstSize = Math.min(...sizeIdx);
+        if (firstSize - 1 > layout.fromCol) {
+          layout.cartonQtyCol = firstSize - 1;
+          hasCartonCol = true;
+          if (layout.toCol < 0 && layout.cartonQtyCol - 1 > layout.fromCol) {
+            layout.toCol = layout.cartonQtyCol - 1;
+          }
+        }
+      }
+    }
+    // The CTN NO "to" column is likewise unlabelled in these layouts
+    // (the CTN NO header spans the from/to columns): it is the column
+    // immediately before CTN QTY.
+    if (
+      layout.toCol < 0 &&
+      layout.fromCol >= 0 &&
+      layout.cartonQtyCol > layout.fromCol + 1
+    ) {
+      layout.toCol = layout.cartonQtyCol - 1;
     }
     if (hasCartonCol || layout.totalPcsCol >= 0) return layout;
   }
@@ -652,6 +689,10 @@ export interface DetailCheckInput {
   // for the invoice-sheet comparison when the file's own header invoice
   // value is missing or shows an error.
   invoiceNo?: string | null;
+  // The PO number typed in the order details, used as a fallback
+  // reference PO for the cross-sheet document checks when the file's
+  // own header PO cannot be read.
+  poNumber?: string | null;
 }
 
 export async function readDetailFile(
@@ -662,6 +703,9 @@ export async function readDetailFile(
   const XLSX = (await import("xlsx")) as typeof import("xlsx");
   const wb = XLSX.read(await file.arrayBuffer());
   const sheets = new Map<string, string[][]>();
+  // Formulas per sheet, kept for the external-link document check
+  // (a formula like "=[3] Invoice!A4" points outside this workbook).
+  const sheetFormulas = new Map<string, string[]>();
   for (const name of wb.SheetNames) {
     const sheet = wb.Sheets[name];
     if (!sheet) continue;
@@ -675,23 +719,31 @@ export async function readDetailFile(
     // friends), which would make broken header/total cells look blank.
     // Put them back from the worksheet's error cells so the document
     // scan can see and report them.
+    const formulas: string[] = [];
     for (const addr of Object.keys(sheet)) {
       if (addr.startsWith("!")) continue;
       const cell = (sheet as Record<string, unknown>)[addr] as
-        | { t?: string; w?: string }
+        | { t?: string; w?: string; f?: unknown }
         | undefined;
-      if (!cell || cell.t !== "e") continue;
+      if (!cell) continue;
+      if (typeof cell.f === "string" && cell.f !== "") formulas.push(cell.f);
+      if (cell.t !== "e") continue;
       const { r, c } = XLSX.utils.decode_cell(addr);
       while (grid.length <= r) grid.push([]);
       const row = grid[r] ?? (grid[r] = []);
       row[c] = cell.w ?? "#REF!";
     }
+    sheetFormulas.set(name, formulas);
     sheets.set(name, grid);
   }
 
   const notRecognised: DetailResult = {
     recognised: false,
     lines: [],
+    sheetName: "",
+    styleSheets: [],
+    uncheckedSheets: [],
+    multiSheetNote: null,
     docErrors: [],
     docCheckNote: null,
     warnings: [],
@@ -759,15 +811,93 @@ export async function readDetailFile(
   const allRows = blocks.flatMap((b) => b.rows);
   const blockName = (b: ColourBlock): string => b.colour || "All rows";
 
+  // ----- sheet inventory ------------------------------------------------------
+  // Every sheet that holds a colour / carton detail table is a style
+  // sheet. Only the chosen packing sheet's rows are checked; the others
+  // are named and reported as NOT checked, never silently skipped.
+  // A detail sheet whose own order number belongs to a different PO is
+  // a leftover sheet, not a style of this shipment.
+  const normPo = (s: string | null | undefined): string | null => {
+    if (!s) return null;
+    const t = s.replace(/\s+/g, "").toUpperCase();
+    return t === "" ? null : t;
+  };
+  const poFromSheetName = (n: string): string | null => {
+    const m = n.match(/\d{4}\s*-\s*\d+/);
+    return m ? m[0].replace(/\s+/g, "") : null;
+  };
+  const poScanEarly = scanHeaderField(
+    aoa,
+    /\border\s*(no|num|number|#)/i,
+    lay.headerRow,
+  );
+  const poFallbackEarly = labelValue(aoa, /\bpo\s*(no|num|number|#)/i);
+  const filePoRaw =
+    poScanEarly.value ??
+    (poFallbackEarly.found && !poFallbackEarly.isError
+      ? poFallbackEarly.value
+      : null);
+  const referencePo =
+    normPo(filePoRaw) ??
+    normPo(poFromSheetName(packingName)) ??
+    normPo(current.poNumber ?? null);
+  const referencePoDisplay =
+    (filePoRaw ?? poFromSheetName(packingName) ?? current.poNumber ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const styleScan = scanHeaderField(
+    aoa,
+    /style\s*(no|name|code)/i,
+    lay.headerRow,
+  );
+  const styleName = styleScan.value ? styleScan.value.trim() : null;
+  interface CandidateSheet {
+    name: string;
+    po: string | null;
+    poDisplay: string | null;
+  }
+  const candidates: CandidateSheet[] = [];
+  for (const [name, sAoa] of sheets) {
+    const l2 = detectLayout(sAoa, name);
+    if (!l2) continue;
+    if (l2.cartonQtyCol < 0 && l2.fromCol < 0) continue;
+    const hdr = scanHeaderField(
+      sAoa,
+      /\border\s*(no|num|number|#)|\bor\/\s*no/i,
+      l2.headerRow > 0 ? l2.headerRow : 30,
+    );
+    const poDisp = hdr.value ?? poFromSheetName(name);
+    candidates.push({ name, po: normPo(poDisp), poDisplay: poDisp });
+  }
+  const styleSheets = candidates
+    .filter(
+      (c) => referencePo == null || c.po == null || c.po === referencePo,
+    )
+    .map((c) => c.name);
+  if (!styleSheets.includes(packingName)) styleSheets.unshift(packingName);
+  const leftoverCandidates = candidates.filter(
+    (c) => referencePo != null && c.po != null && c.po !== referencePo,
+  );
+  const uncheckedSheets = styleSheets.filter((n) => n !== packingName);
+  const multiSheetNote =
+    styleSheets.length > 1
+      ? `This file has ${styleSheets.length} style sheets: ${styleSheets.join(", ")}. Only ${packingName} was checked. The other styles are NOT checked.`
+      : null;
+
   const lines: DetailLine[] = [];
   const docErrors: string[] = [];
 
   // ----- sums ---------------------------------------------------------------
+  // Rows with a blank or zero CTN QTY are zero rows: they carry no
+  // cartons and no pieces, so they are skipped in every sum and range —
+  // they never make the whole total "could not be added up".
+  const isZeroRow = (r: BlockRow): boolean =>
+    r.cartons == null || r.cartons <= 0;
+  const activeRows = allRows.filter((r) => !isZeroRow(r));
   let detailCartons = 0;
-  let cartonsKnown = allRows.length > 0;
-  for (const r of allRows) {
-    if (r.cartons == null) cartonsKnown = false;
-    else detailCartons += r.cartons;
+  const cartonsKnown = activeRows.length > 0;
+  for (const r of activeRows) {
+    detailCartons += r.cartons ?? 0;
   }
 
   // Work out how pieces are counted. In the Ahsan layout the size columns
@@ -790,7 +920,7 @@ export async function readDetailFile(
   }
   const sumSizes = (mode: "perCarton" | "rowTotal"): Record<string, number> => {
     const out: Record<string, number> = {};
-    for (const r of allRows) {
+    for (const r of activeRows) {
       for (const [s, v] of Object.entries(r.sizeVals)) {
         out[s] =
           (out[s] ?? 0) + (mode === "perCarton" ? v * (r.cartons ?? 0) : v);
@@ -834,8 +964,10 @@ export async function readDetailFile(
     }
   }
   const rowPieces = (r: BlockRow): number | null => {
+    // A zero row (blank / zero CTN QTY) contributes exactly zero pieces.
+    if (isZeroRow(r)) return 0;
     const s = Object.values(r.sizeVals).reduce((x, y) => x + y, 0);
-    if (sizeMode === "perCarton") return r.cartons == null ? null : s * r.cartons;
+    if (sizeMode === "perCarton") return s * (r.cartons ?? 0);
     if (sizeMode === "rowTotal") return s;
     if (r.totalPcs != null) return r.totalPcs;
     if (r.pcsPerCarton != null && r.cartons != null) {
@@ -846,8 +978,8 @@ export async function readDetailFile(
   let detailPieces: number | null = null;
   {
     let sum = 0;
-    let complete = allRows.length > 0;
-    for (const r of allRows) {
+    let complete = activeRows.length > 0;
+    for (const r of activeRows) {
       const p = rowPieces(r);
       if (p == null) complete = false;
       else sum += p;
@@ -876,15 +1008,13 @@ export async function readDetailFile(
     if (v.value != null) statedCbm = parseCellNum(v.value);
   }
 
-  // SUB.TOTAL cross-checks per colour block.
+  // SUB.TOTAL cross-checks per colour block (zero rows skipped).
   const totalsProblems: string[] = [];
   for (const b of blocks) {
     if (!b.subtotal) continue;
-    if (
-      b.subtotal.cartons != null &&
-      b.rows.every((r) => r.cartons != null)
-    ) {
-      const bCartons = b.rows.reduce((a, r) => a + (r.cartons ?? 0), 0);
+    const bActive = b.rows.filter((r) => !isZeroRow(r));
+    if (b.subtotal.cartons != null && bActive.length > 0) {
+      const bCartons = bActive.reduce((a, r) => a + (r.cartons ?? 0), 0);
       if (bCartons !== b.subtotal.cartons) {
         totalsProblems.push(
           `Colour ${blockName(b)}: detail rows add up to ${fmtVal(bCartons, 0)} cartons but its SUB.TOTAL says ${fmtVal(b.subtotal.cartons, 0)} cartons (difference ${fmtDiff(bCartons - b.subtotal.cartons, 0)}).`,
@@ -893,8 +1023,8 @@ export async function readDetailFile(
     }
     if (b.subtotal.totalPcs != null) {
       let bPieces = 0;
-      let complete = true;
-      for (const r of b.rows) {
+      let complete = bActive.length > 0;
+      for (const r of bActive) {
         const p = rowPieces(r);
         if (p == null) complete = false;
         else bPieces += p;
@@ -963,109 +1093,97 @@ export async function readDetailFile(
     ok: totalsOk && baseParts.length > 0,
     text:
       baseParts.length === 0
-        ? "The detail rows could not be added up — carton counts are missing on some rows."
+        ? "No detail rows with carton counts were found — the detail rows could not be added up."
         : compareParts.length === 0 && totalsProblems.length === 0
           ? `Detail rows: ${baseParts.join(" / ")} — matches ${grand ? "G.TOTAL" : "all stated totals"}.`
           : `Detail rows: ${baseParts.join(" / ")}${compareParts.length > 0 ? ` — ${compareParts.join("; ")}.` : "."}${totalsProblems.length > 0 ? ` ${totalsProblems.join(" ")}` : ""}`,
   });
 
   // ----- carton ranges --------------------------------------------------------
-  // Carton numbering restarts at 1 for each colour in this layout, so the
-  // expected range of every row is computed cumulatively from CTN QTY
-  // inside its colour block. When the file stores real CTN NO values they
-  // are checked against that expectation; formula cells (no stored value)
-  // are never treated as missing.
+  // Carton numbering restarts at 1 for each colour in this layout. Zero
+  // rows (blank / zero CTN QTY) are skipped. Each active row's range is
+  // its file CTN NO start (when the file stores one) plus its CTN QTY;
+  // otherwise the range is computed cumulatively from CTN QTY. The line
+  // always shows a per-colour range summary — contiguous runs merged,
+  // split where a carton is reused or missing — so a real duplicate
+  // (e.g. "SMOKE 1–53, 53–109 — carton 53 used twice") is easy to tell
+  // apart from a false alarm.
   const rangeProblems: string[] = [];
-  const spans: string[] = [];
+  const colourSummaries: string[] = [];
   for (const b of blocks) {
     const name = blockName(b);
     const rows = b.rows.filter((r) => r.cartons != null && r.cartons > 0);
     if (rows.length === 0) continue;
-    const allFileVals = rows.every((r) => r.fileFrom != null && r.fileTo != null);
-    if (allFileVals) {
-      let prevTo: number | null = null;
-      let spanFrom: number | null = null;
-      let spanTo: number | null = null;
-      for (const r of rows) {
-        const from = r.fileFrom as number;
-        const to = r.fileTo as number;
-        if (spanFrom == null) spanFrom = from;
-        spanTo = to;
-        if (to < from) {
-          rangeProblems.push(
-            `Colour ${name}: carton range ${from}–${to} is backwards (ends before it starts).`,
-          );
+    const segments: { from: number; to: number; breakBefore: boolean }[] = [];
+    const notes: string[] = [];
+    let prevTo: number | null = null;
+    let prevWasOverlap = false;
+    for (const r of rows) {
+      const qty = r.cartons as number;
+      const from = r.fileFrom != null ? r.fileFrom : prevTo != null ? prevTo + 1 : 1;
+      // The file's own CTN NO end value wins when it is usable (its
+      // formula chain already ran over the zero rows); otherwise the
+      // end is computed from CTN QTY.
+      const to =
+        r.fileFrom != null && r.fileTo != null && r.fileTo >= r.fileFrom
+          ? r.fileTo
+          : from + qty - 1;
+      let overlap = false;
+      let gap = false;
+      if (prevTo != null) {
+        if (from > prevTo + 1) {
+          gap = true;
+          const missing =
+            from === prevTo + 2
+              ? `carton ${fmtVal(prevTo + 1, 0)} is missing`
+              : `cartons ${fmtVal(prevTo + 1, 0)}–${fmtVal(from - 1, 0)} are missing`;
+          notes.push(missing);
+          rangeProblems.push(`Colour ${name}: ${missing}.`);
+        } else if (from <= prevTo) {
+          overlap = true;
+          const dupTo = Math.min(to, prevTo);
+          const dup =
+            dupTo === from
+              ? `carton ${fmtVal(from, 0)} used twice`
+              : `cartons ${fmtVal(from, 0)}–${fmtVal(dupTo, 0)} used more than once`;
+          notes.push(dup);
+          rangeProblems.push(`Colour ${name}: ${dup}.`);
         }
-        if (r.cartons != null && to - from + 1 !== r.cartons) {
-          rangeProblems.push(
-            `Colour ${name}: carton range ${from}–${to} covers ${to - from + 1} cartons but CTN QTY says ${fmtVal(r.cartons, 0)}.`,
-          );
-        }
-        if (prevTo != null) {
-          if (from > prevTo + 1) {
-            rangeProblems.push(
-              from === prevTo + 2
-                ? `Colour ${name}: carton number ${prevTo + 1} is missing (gap after carton ${prevTo}).`
-                : `Colour ${name}: carton numbers ${prevTo + 1}–${from - 1} are missing (gap after carton ${prevTo}).`,
-            );
-          } else if (from <= prevTo) {
-            rangeProblems.push(
-              `Colour ${name}: carton number ${from} is used more than once — range ${from}–${to} overlaps the range ending at carton ${prevTo}.`,
-            );
-          }
-        }
-        prevTo = to;
       }
-      if (spanFrom != null && spanTo != null) {
-        spans.push(`${name} ${fmtVal(spanFrom, 0)}–${fmtVal(spanTo, 0)}`);
-      }
-    } else {
-      let next = 1;
-      let spanFrom: number | null = null;
-      let spanTo: number | null = null;
-      for (const r of rows) {
-        const from = next;
-        const to = next + (r.cartons as number) - 1;
-        if (spanFrom == null) spanFrom = from;
-        spanTo = to;
-        if (r.fileFrom != null && r.fileFrom !== from) {
-          if (r.fileFrom > from) {
-            rangeProblems.push(
-              r.fileFrom === from + 1
-                ? `Colour ${name}: carton number ${from} is missing — a row starts at carton ${r.fileFrom} but the rows before it end at carton ${from - 1}.`
-                : `Colour ${name}: carton numbers ${from}–${r.fileFrom - 1} are missing — a row starts at carton ${r.fileFrom} but the rows before it end at carton ${from - 1}.`,
-            );
-          } else {
-            rangeProblems.push(
-              `Colour ${name}: carton number ${r.fileFrom} is used more than once — a row starts at carton ${r.fileFrom} but the rows before it already reach carton ${from - 1}.`,
-            );
-          }
-        } else if (
-          r.fileFrom != null &&
-          r.fileTo != null &&
-          r.fileTo !== to
-        ) {
-          rangeProblems.push(
-            `Colour ${name}: a row's carton range ends at carton ${r.fileTo} but CTN QTY puts the end at carton ${to}.`,
-          );
-        }
-        next = to + 1;
-      }
-      if (spanFrom != null && spanTo != null) {
-        spans.push(`${name} ${fmtVal(spanFrom, 0)}–${fmtVal(spanTo, 0)}`);
-      }
+      // A segment that overlaps or follows a gap stays isolated in the
+      // summary, and so does the one right after an overlap — that is
+      // what makes "1–53, 53–109" readable as a duplicate.
+      segments.push({
+        from,
+        to,
+        breakBefore: overlap || gap || prevWasOverlap,
+      });
+      prevWasOverlap = overlap;
+      prevTo = Math.max(prevTo ?? to, to);
     }
+    // Merge only perfectly contiguous, unflagged segments for display.
+    const merged: { from: number; to: number }[] = [];
+    for (const s of segments) {
+      const last = merged[merged.length - 1];
+      if (last && !s.breakBefore && s.from === last.to + 1) last.to = s.to;
+      else merged.push({ from: s.from, to: s.to });
+    }
+    const spanText = merged
+      .map((s) => `${fmtVal(s.from, 0)}–${fmtVal(s.to, 0)}`)
+      .join(", ");
+    colourSummaries.push(
+      `${name} ${spanText}${notes.length > 0 ? ` — ${notes.join("; ")}` : ""}`,
+    );
   }
   lines.push({
     label: "Carton number ranges",
     ok: rangeProblems.length === 0,
     text:
-      rangeProblems.length === 0
-        ? `Carton ranges continuous (${spans.join(", ")}).`
-        : rangeProblems.slice(0, 8).join(" ") +
-          (rangeProblems.length > 8
-            ? ` …and ${rangeProblems.length - 8} more range problem(s).`
-            : ""),
+      colourSummaries.length === 0
+        ? "No carton ranges could be read from the detail rows."
+        : rangeProblems.length === 0
+          ? `Carton ranges continuous — ${colourSummaries.join("; ")}.`
+          : `Carton ranges — ${colourSummaries.join("; ")}.`,
   });
 
   // ----- size totals ----------------------------------------------------------
@@ -1160,11 +1278,15 @@ export async function readDetailFile(
       headerValues[f.key] = s.value;
     }
   }
-  // SUMMARY sheet error cells.
+  // SUMMARY sheet error cells, named by sheet and section (the style
+  // section the error row belongs to, or "its totals" for TOTAL rows) —
+  // never one generic line.
   for (const [name, sAoa] of sheets) {
     if (!/summary/i.test(name)) continue;
-    let code: string | null = null;
-    for (const row of sAoa) {
+    const bySection = new Map<string, string>();
+    for (let r = 0; r < sAoa.length; r++) {
+      const row = sAoa[r] ?? [];
+      let code: string | null = null;
       for (const cell of row) {
         const cd = errorCode(cell ?? "");
         if (cd) {
@@ -1172,10 +1294,85 @@ export async function readDetailFile(
           break;
         }
       }
-      if (code) break;
+      if (!code) continue;
+      // Section of this error row: a TOTAL row belongs to "its totals";
+      // otherwise the nearest style header above it ("SUNSET KIDS
+      // (2025-20030)") names the section.
+      let section = "totals";
+      let foundSection = false;
+      for (let up = r; up >= 0 && !foundSection; up--) {
+        const cells = (sAoa[up] ?? []).map((c) => (c ?? "").trim());
+        if (cells.some((c) => /^total\b/i.test(c))) {
+          section = "totals";
+          foundSection = true;
+          break;
+        }
+        for (const c of cells) {
+          const m = c.match(
+            /^([A-Za-z][A-Za-z0-9 &.'-]*?)\s*\(\d{4}\s*-\s*\d+\)/,
+          );
+          if (m && m[1]) {
+            section = m[1].trim();
+            foundSection = true;
+            break;
+          }
+        }
+      }
+      if (!bySection.has(section)) bySection.set(section, code);
     }
-    if (code) {
-      docErrors.push(`The SUMMARY sheet shows ${code} in its totals.`);
+    for (const [section, code] of bySection) {
+      docErrors.push(
+        section === "totals"
+          ? `The ${name.trim()} sheet shows ${code} in its totals.`
+          : `The ${name.trim()} sheet shows ${code} in the ${section} section.`,
+      );
+    }
+    // Wrong-PO section headers inside the SUMMARY sheet, e.g. a title
+    // row "SUMMARY PACKING LIST UNDER …, ORDER - 2026-754" in a file
+    // whose packing list is PO 2026-746.
+    if (referencePo != null) {
+      const seenOrder = new Set<string>();
+      for (const row of sAoa) {
+        for (const cell of row) {
+          const text = (cell ?? "").trim();
+          if (text === "") continue;
+          for (const m of text.matchAll(
+            /order\s*[-–—:]\s*(\d{4}\s*-\s*\d+)/gi,
+          )) {
+            const po = normPo(m[1]);
+            if (po != null && po !== referencePo && !seenOrder.has(po)) {
+              seenOrder.add(po);
+              docErrors.push(
+                `The ${name.trim()} sheet section headers say "ORDER - ${(m[1] ?? "").replace(/\s+/g, "")}" but this packing list is for PO ${referencePoDisplay} — wrong-PO section headers.`,
+              );
+            }
+          }
+        }
+      }
+      // Style/PO mismatch: the SUMMARY header for this shipment's own
+      // style names a different PO, e.g. "SUNSET (2026-508)" when the
+      // packing list is PO 2026-510.
+      if (styleName) {
+        const esc = styleName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const re = new RegExp(
+          `^${esc}\\s*\\(\\s*(\\d{4}\\s*-\\s*\\d+)\\s*\\)`,
+          "i",
+        );
+        let flagged = false;
+        for (const row of sAoa) {
+          if (flagged) break;
+          for (const cell of row) {
+            const m = (cell ?? "").trim().match(re);
+            if (m && m[1] && normPo(m[1]) !== referencePo) {
+              docErrors.push(
+                `Style/PO mismatch: the ${name.trim()} header says "${styleName} (${m[1].replace(/\s+/g, "")})" but this packing list is for PO ${referencePoDisplay}.`,
+              );
+              flagged = true;
+              break;
+            }
+          }
+        }
+      }
     }
   }
   // Error cells in the packing list's own SUB.TOTAL / G.TOTAL rows.
@@ -1228,11 +1425,98 @@ export async function readDetailFile(
       continue;
     }
     if (!sameInvoice(inv, referenceInvoice)) {
+      // A reference taken from the file name can lose a trailing
+      // "/year" segment (e.g. "RKG-IND-1062-397-2026" parses to
+      // RKG/IND-1062/397); an invoice number that is exactly that
+      // reference plus a 4-digit year is the same number, not a
+      // mismatch.
+      const invNorm = normalizeInvoice(inv);
+      const refNorm = normalizeInvoice(referenceInvoice);
+      const filenameExtended =
+        packingInvoice == null &&
+        typedInvoice == null &&
+        invNorm.startsWith(`${refNorm}/`) &&
+        /^\d{4}$/.test(invNorm.slice(refNorm.length + 1));
+      if (!filenameExtended) {
+        docErrors.push(
+          `Invoice sheet shows ${inv}, but this packing list is for ${referenceInvoice} — correct or remove the invoice sheet.`,
+        );
+      }
+    }
+  }
+
+  // ----- cross-sheet document checks -----------------------------------------
+  // External-link formulas: a formula that points at another workbook
+  // (it contains a [book] reference) can silently hold stale values.
+  for (const [name, formulas] of sheetFormulas) {
+    const ext = formulas.find((f) => f.includes("["));
+    if (ext) {
+      const example = `=${ext.replace(/'/g, "").replace(/\s+!/g, "!")}`;
       docErrors.push(
-        `Invoice sheet shows ${inv}, but this packing list is for ${referenceInvoice} — correct or remove the invoice sheet.`,
+        `The ${name} sheet uses external-link formulas (e.g. "${example}") — the values come from another workbook and may be stale; treat this as a document risk.`,
       );
     }
   }
+  // Stale L/C date: the packing list's L/C date against the L/C date
+  // shown with the L/C number on the invoice sheet.
+  {
+    const parseDate = (s: string | null | undefined): number | null => {
+      if (!s) return null;
+      const m = s.trim().match(/(\d{1,2})[./-](\d{1,2})[./-](\d{4})/);
+      if (!m || !m[1] || !m[2] || !m[3]) return null;
+      const t = Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+      return Number.isFinite(t) ? t : null;
+    };
+    const plLcDate = headerValues["lcDate"] ?? null;
+    let invoiceLcDate: string | null = null;
+    for (const [name, sAoa] of sheets) {
+      if (name === packingName || !/invoice/i.test(name)) continue;
+      for (const row of sAoa) {
+        const joined = row.map((c) => (c ?? "").trim());
+        if (!joined.some((c) => /l\s*\/?\s*c\s*(no|number|#)/i.test(c))) {
+          continue;
+        }
+        for (const c of joined) {
+          const dm = c.match(/\d{1,2}[./-]\d{1,2}[./-]\d{4}/);
+          if (dm && parseDate(dm[0]) != null) {
+            invoiceLcDate = dm[0];
+            break;
+          }
+        }
+        if (invoiceLcDate) break;
+      }
+      if (invoiceLcDate) break;
+    }
+    const a = parseDate(plLcDate);
+    const b = parseDate(invoiceLcDate);
+    if (a != null && b != null && a !== b) {
+      docErrors.push(
+        `L/C date mismatch: the packing list shows L/C date ${plLcDate} but the invoice shows ${invoiceLcDate} — the packing-list L/C date looks stale.`,
+      );
+    }
+  }
+  // Leftover sheets: a detail sheet belonging to another PO, and
+  // scratch "Sheet1"-style sheets that still hold figures.
+  for (const c of leftoverCandidates) {
+    docErrors.push(
+      `Leftover sheet: "${c.name}" is a packing list for order ${c.poDisplay ?? "another PO"}, not PO ${referencePoDisplay} — remove it or confirm it belongs with this shipment.`,
+    );
+  }
+  for (const [name, sAoa] of sheets) {
+    if (!/^sheet\d*$/i.test(name.trim())) continue;
+    let nonEmpty = 0;
+    for (const row of sAoa) {
+      for (const cell of row) {
+        if ((cell ?? "").trim() !== "") nonEmpty++;
+      }
+    }
+    if (nonEmpty >= 3) {
+      docErrors.push(
+        `Leftover sheet: "${name}" still holds unrelated figures — it looks like a scratch sheet; remove it before sending the file.`,
+      );
+    }
+  }
+
   const docCheckNote =
     incomplete.length > 0 ? `${incomplete.join("; ")}.` : null;
 
@@ -1287,6 +1571,7 @@ export async function readDetailFile(
   const orderFallback = labelValue(aoa, /order\s*(qty|quantity)/i);
 
   const warnings: string[] = [];
+  if (multiSheetNote) warnings.push(multiSheetNote);
   for (const e of docErrors) {
     warnings.push(`Packing list file needs correction: ${e}`);
   }
@@ -1298,7 +1583,9 @@ export async function readDetailFile(
   }
 
   const summaryText = [
+    `Sheet read: ${packingName}.`,
     ...lines.map((l) => `${l.ok ? "PASS" : "PROBLEM"}: ${l.text}`),
+    ...(multiSheetNote ? [multiSheetNote] : []),
     ...docErrors.map((e) => `Document error: ${e}`),
     ...(docCheckNote
       ? [`Document check incomplete: ${docCheckNote}`]
@@ -1307,17 +1594,38 @@ export async function readDetailFile(
         : []),
   ].join("\n");
 
+  // The factory-correctable list in Draft A: document errors, failed
+  // detail checks (duplicate carton numbers, missing counts, …) and —
+  // when the document scan could not be completed — a request to
+  // confirm the invoice / EXP / L/C details. The closing sentence of an
+  // incomplete document check is never dropped.
+  const correctionItems: string[] = [
+    ...docErrors,
+    ...lines
+      .filter((l) => !l.ok)
+      .map((l) => `${l.label}: ${l.text}`),
+    ...(multiSheetNote ? [multiSheetNote] : []),
+    ...(docCheckNote
+      ? [
+          `Document check incomplete: ${docCheckNote} The file was not confirmed clean — please confirm the invoice, EXP and L/C details for this shipment.`,
+        ]
+      : []),
+  ];
   const correctionParagraph =
-    docErrors.length > 0
+    correctionItems.length > 0
       ? [
           "Also, please correct the following in the packing list file and resend it:",
-          ...docErrors.map((e) => `- ${e}`),
+          ...correctionItems.map((e) => `- ${e}`),
         ].join("\n")
       : null;
 
   return {
     recognised: true,
     lines,
+    sheetName: packingName,
+    styleSheets,
+    uncheckedSheets,
+    multiSheetNote,
     docErrors,
     docCheckNote,
     warnings,
