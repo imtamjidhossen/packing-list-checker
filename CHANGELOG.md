@@ -5,6 +5,12 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Rewrote the RKG detail-row summing to follow the sheet exactly:
+  repeated header rows are all recognised, blank rows never stop the
+  scan, and the Sound sheet now adds up from its own detail rows
+  (22 rows, 84 cartons, 8,400 pcs). Carton ranges are built only from
+  the numbers the file states, so invented "missing carton" messages
+  are gone.
 - Taught the parser the RKG header that has no "CTN QTY" label: the
   carton column is now found as the column just left of the first size
   column and confirmed against the rows, all colour blocks are summed
