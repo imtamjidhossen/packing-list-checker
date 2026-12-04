@@ -1,9 +1,9 @@
-/* Packing List Checker — design system from the Figma redesign
-   ("Packing List Checker — UI Redesign", Style Board node 1:2):
-   Inter type, warm ivory page, white 16px-radius cards with a warm
-   hairline border and soft shadow, deep-teal header, teal primary
-   actions, marigold used sparingly, and soft semantic tints (never
-   harsh solid blocks) for verdicts, warnings and table states.
+/* Packing List Checker — Premium v2 design system (from the Figma
+   redesign, frame "Mobile v2 — Premium look"): soft green-grey page,
+   white 20px-radius cards with a layered soft shadow, a rich deep-teal
+   gradient header with a marigold rule, filled inputs, segmented
+   progress, and a white elevated verdict hero with a circular icon
+   medallion and pill badge in the verdict tint.
    The active theme is chosen by the `data-theme` attribute on <html>
    ("light" | "dark" | "system"), set before first paint by the inline
    script in index.html and by the header theme control in the app.
@@ -35,30 +35,35 @@
 
 :root {
   color-scheme: light;
-  --bg: #f7f5f0;
+  --bg: #f2f6f3;
   --surface: #ffffff;
-  --surface-alt: #f2f0ec;
-  --text: #1c2420;
-  --dim: #55645e;
-  --border: #e3e0d8;
-  --accent: #0f766e;
+  --surface-alt: #f3f8f5;
+  --input-bg: #f3f8f5;
+  --text: #14231f;
+  --dim: #52665e;
+  --border: #e0e9e2;
+  --hairline: #e7eee9;
+  --accent: #0e8a79;
   --accent-ink: #ffffff;
-  --header-bg: #115e59;
+  --header-bg: #07332e;
+  --header-gradient: linear-gradient(120deg, #082e2a 0%, #0c5a50 55%, #0f766e 100%);
+  --primary-gradient: linear-gradient(135deg, #0e8a79 0%, #0b6b5e 100%);
   --header-text: #ffffff;
-  --header-dim: #d7e8e4;
-  --marigold: #f59e0b;
-  --danger: #b3261e;
-  --danger-bg: #fdecea;
-  --ok: #137333;
-  --ok-bg: #e6f4ea;
-  --warn-bg: #fef3c7;
-  --warn-ink: #92400e;
+  --header-dim: #d1e7dd;
+  --marigold: #e8a33d;
+  --danger: #b02c1f;
+  --danger-bg: #fdeae8;
+  --ok: #136c3b;
+  --ok-bg: #e0f2e6;
+  --warn-bg: #fcefc7;
+  --warn-ink: #8a5a00;
   --info: #1c4f9c;
   --info-bg: #e5edf9;
-  --row-alt: #f2f0ec;
-  --changed-bg: #fdecea;
-  --shadow: 0 1px 2px rgba(60, 52, 30, 0.05), 0 6px 20px rgba(60, 52, 30, 0.06);
-  --radius: 16px;
+  --row-alt: #f3f8f5;
+  --changed-bg: #fdeae8;
+  --shadow: 0 1px 2px rgba(20, 40, 35, 0.05), 0 10px 28px rgba(20, 40, 35, 0.07);
+  --shadow-primary: 0 10px 24px rgba(14, 138, 121, 0.3);
+  --radius: 20px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface);
   --space-muted: var(--dim);
@@ -68,57 +73,88 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0e1a17;
-  --surface: #182723;
-  --surface-alt: #20332e;
-  --text: #eef4f1;
+  --bg: #081512;
+  --surface: #0c1f1c;
+  --surface-alt: #122a25;
+  --input-bg: #122a25;
+  --text: #edf6f1;
   --dim: #a9bcb4;
-  --border: #2f4740;
-  --accent: #2dd4bf;
-  --accent-ink: #052e2a;
-  --header-bg: #0b3f3b;
+  --border: #1e3a34;
+  --hairline: #1e3a34;
+  --accent: #22b598;
+  --accent-ink: #03211b;
+  --header-bg: #041714;
+  --header-gradient: linear-gradient(120deg, #03110e 0%, #07332e 60%, #0b4f45 100%);
+  --primary-gradient: linear-gradient(135deg, #0e8a79 0%, #0b6b5e 100%);
   --header-text: #ffffff;
   --header-dim: #b9d8d2;
-  --marigold: #fbbf24;
+  --marigold: #e8a33d;
   --danger: #f2a49c;
-  --danger-bg: #40241f;
+  --danger-bg: #3a211d;
   --ok: #8fd6a4;
-  --ok-bg: #1d3a28;
+  --ok-bg: #173b27;
   --warn-bg: #3d3013;
   --warn-ink: #fcd34d;
   --info: #9db9e8;
   --info-bg: #1d2c47;
-  --row-alt: #1e2f2a;
-  --changed-bg: #40241f;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 20px rgba(0, 0, 0, 0.35);
+  --row-alt: #102622;
+  --changed-bg: #3a211d;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 10px 28px rgba(0, 0, 0, 0.4);
+  --shadow-primary: 0 10px 24px rgba(0, 0, 0, 0.45);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
     color-scheme: dark;
-    --bg: #0e1a17;
-    --surface: #182723;
-    --surface-alt: #20332e;
-    --text: #eef4f1;
+    --bg: #081512;
+    --surface: #0c1f1c;
+    --surface-alt: #122a25;
+    --input-bg: #122a25;
+    --text: #edf6f1;
     --dim: #a9bcb4;
-    --border: #2f4740;
-    --accent: #2dd4bf;
-    --accent-ink: #052e2a;
-    --header-bg: #0b3f3b;
+    --border: #1e3a34;
+    --hairline: #1e3a34;
+    --accent: #22b598;
+    --accent-ink: #03211b;
+    --header-bg: #041714;
+    --header-gradient: linear-gradient(120deg, #03110e 0%, #07332e 60%, #0b4f45 100%);
+    --primary-gradient: linear-gradient(135deg, #0e8a79 0%, #0b6b5e 100%);
     --header-text: #ffffff;
     --header-dim: #b9d8d2;
-    --marigold: #fbbf24;
+    --marigold: #e8a33d;
     --danger: #f2a49c;
-    --danger-bg: #40241f;
+    --danger-bg: #3a211d;
     --ok: #8fd6a4;
-    --ok-bg: #1d3a28;
+    --ok-bg: #173b27;
     --warn-bg: #3d3013;
     --warn-ink: #fcd34d;
     --info: #9db9e8;
     --info-bg: #1d2c47;
-    --row-alt: #1e2f2a;
-    --changed-bg: #40241f;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 20px rgba(0, 0, 0, 0.35);
+    --row-alt: #102622;
+    --changed-bg: #3a211d;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 10px 28px rgba(0, 0, 0, 0.4);
+    --shadow-primary: 0 10px 24px rgba(0, 0, 0, 0.45);
+  }
+}
+
+/* Premium button styles: one primary (teal gradient, soft teal shadow),
+   quiet white secondaries. Applied to the main action buttons. */
+@layer components {
+  .btn-primary {
+    background-color: #0e8a79;
+    background-image: var(--primary-gradient);
+    color: #ffffff;
+    border: 1px solid transparent;
+    box-shadow: var(--shadow-primary);
+  }
+  .btn-primary:disabled {
+    box-shadow: none;
+  }
+  .btn-secondary {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(20, 40, 35, 0.04);
   }
 }
 
@@ -138,6 +174,15 @@
   }
   .num {
     font-variant-numeric: tabular-nums;
+  }
+  /* Filled inputs: soft green-grey fill, no heavy border, teal focus. */
+  input, select, textarea {
+    transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  }
+  input:focus, select:focus, textarea:focus {
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 3px rgba(14, 138, 121, 0.18);
+    outline: none;
   }
   /* Visible keyboard focus everywhere. */
   :focus-visible {
@@ -162,27 +207,32 @@
     color-scheme: light;
     --bg: #ffffff;
     --surface: #ffffff;
-    --surface-alt: #f2f0ec;
-    --text: #1c2420;
-    --dim: #55645e;
-    --border: #e3e0d8;
-    --accent: #0f766e;
+    --surface-alt: #f3f8f5;
+    --input-bg: #ffffff;
+    --text: #14231f;
+    --dim: #52665e;
+    --border: #e0e9e2;
+    --hairline: #e7eee9;
+    --accent: #0e8a79;
     --accent-ink: #ffffff;
-    --header-bg: #115e59;
+    --header-bg: #07332e;
+    --header-gradient: none;
+    --primary-gradient: none;
     --header-text: #ffffff;
-    --header-dim: #d7e8e4;
-    --marigold: #f59e0b;
-    --danger: #b3261e;
-    --danger-bg: #fdecea;
-    --ok: #137333;
-    --ok-bg: #e6f4ea;
+    --header-dim: #d1e7dd;
+    --marigold: #e8a33d;
+    --danger: #b02c1f;
+    --danger-bg: #fdeae8;
+    --ok: #136c3b;
+    --ok-bg: #e0f2e6;
     --warn-bg: #fef3c7;
-    --warn-ink: #92400e;
+    --warn-ink: #8a5a00;
     --info: #1c4f9c;
     --info-bg: #e5edf9;
     --row-alt: #f7f7f7;
-    --changed-bg: #fdecea;
+    --changed-bg: #fdeae8;
     --shadow: none;
+    --shadow-primary: none;
   }
   .no-print {
     display: none !important;
