@@ -177,6 +177,8 @@
     color: #ffffff;
     border: 1px solid transparent;
     box-shadow: var(--shadow-primary);
+    /* Tap targets: never shorter than 44px, whatever the padding. */
+    min-height: 44px;
   }
   .btn-primary:hover {
     background-color: var(--accent-hover);
@@ -189,16 +191,18 @@
     border: 1px solid var(--border);
     color: var(--text);
     box-shadow: 0 1px 2px rgba(25, 25, 34, 0.05);
+    min-height: 44px;
   }
   .btn-secondary:hover {
     background-color: var(--surface-alt);
   }
 }
 
-/* Touch targets: at least 44px tall for interactive controls. */
+/* Touch targets: at least 44px tall for interactive controls —
+   every button, pill, radio-style switch, select and input. */
 @layer base {
-  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
-    min-height: 2.75rem;
+  button, [role="button"], [role="radio"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 44px;
   }
   body {
     font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
