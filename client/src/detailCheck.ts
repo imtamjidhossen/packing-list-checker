@@ -587,16 +587,30 @@ function findInvoiceNumber(aoa: string[][]): string | null {
 function invoiceFromFileName(name: string): string | null {
   const m = name.match(INVOICE_NO_RE);
   if (m) return m[0];
-  const dashed = name.match(/([A-Za-z]{2,})-EXP-(\d{4})-(\d+)/i);
-  if (dashed && dashed[1] && dashed[2] && dashed[3]) {
-    return `${dashed[1].toUpperCase()}/EXP-${dashed[2]}/${dashed[3]}`;
+  // Dashed form, e.g. "ACL-EXP-2026-1119 packing list.xls": rebuild it in
+  // the slashed display form "ACL/EXP-2026/1119".
+  const dashed = name.match(/[A-Za-z]{2,}(?:-[A-Za-z]+)+-\d{4}-\d+/i);
+  if (dashed) {
+    return dashed[0].replace(/-/g, "/").replace(/\/(\d{4})\//, "-$1/");
   }
   return null;
 }
 
+// Invoice numbers are compared after normalising case, spaces and the
+// separator between the year and the number: "ACL-EXP-2026-1119",
+// "ACL/EXP/2026/1119" and "ACL/EXP-2026/1119" are the same number.
+function normalizeInvoice(s: string): string {
+  return s
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .replace(/-/g, "/")
+    .replace(/\/{2,}/g, "/")
+    .replace(/[./]+$/, "");
+}
+
 function sameInvoice(a: string, b: string): boolean {
-  const norm = (s: string) => s.replace(/\s+/g, "").toUpperCase();
-  return norm(a) === norm(b);
+  return normalizeInvoice(a) === normalizeInvoice(b);
 }
 
 // Sheets that never hold packing-list detail rows.
@@ -1215,7 +1229,7 @@ export async function readDetailFile(
     }
     if (!sameInvoice(inv, referenceInvoice)) {
       docErrors.push(
-        `Invoice sheet number is ${inv} instead of ${referenceInvoice} (the packing list invoice) — they do not match.`,
+        `Invoice sheet shows ${inv}, but this packing list is for ${referenceInvoice} — correct or remove the invoice sheet.`,
       );
     }
   }
@@ -1242,9 +1256,9 @@ export async function readDetailFile(
             : null,
     cbm:
       meas.statedTotal != null
-        ? String(meas.statedTotal)
+        ? meas.statedTotal.toFixed(2)
         : statedCbm != null
-          ? String(statedCbm)
+          ? statedCbm.toFixed(2)
           : null,
     netWeight:
       grand?.net != null
