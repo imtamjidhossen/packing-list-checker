@@ -5,6 +5,11 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Fixed carton ranges reading "could not be read" on the Ibrahim and
+  Mahdeen factory files: the file reader was trusting each cell's
+  formatted text, which can be unreadable for formula cells in a
+  browser; it now repairs those cells from the values stored inside
+  the file, so the stated carton numbers are always read.
 - Ibrahim carton ranges now list every range exactly as the file
   states it (SMOKE 1–10, 11–53, 53–109, …) with the duplicate and
   span-mismatch flags, the Sizes group shows each size's two numbers
