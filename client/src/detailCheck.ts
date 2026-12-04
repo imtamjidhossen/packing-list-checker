@@ -1386,7 +1386,7 @@ export async function readDetailFile(
   // 1–53, 53–109 — carton 53 used twice") is easy to tell apart from a
   // false alarm.
   const rangeProblems: string[] = [];
-  const colourSummaries: string[] = [];
+  const colourSummaries: { text: string; hasProblem: boolean }[] = [];
   for (const b of blocks) {
     const name = blockName(b);
     const rows = b.rows.filter((r) => r.cartons != null && r.cartons > 0);
@@ -1450,19 +1450,32 @@ export async function readDetailFile(
       prevTo = Math.max(prevTo ?? to, to);
     }
     if (segments.length === 0) continue;
-    // Merge only perfectly contiguous, unflagged segments for display.
-    const merged: { from: number; to: number }[] = [];
-    for (const s of segments) {
-      const last = merged[merged.length - 1];
-      if (last && !s.breakBefore && s.from === last.to + 1) last.to = s.to;
-      else merged.push({ from: s.from, to: s.to });
+    const hasProblem = notes.length > 0;
+    let spanText: string;
+    if (hasProblem) {
+      // A colour with real range errors lists EVERY stated range
+      // exactly as the file states it — no merging and no rewritten
+      // ends — so each stated (from, to, qty) triple can be checked
+      // against the factory's own numbers.
+      spanText = segments
+        .map((s) => `${fmtVal(s.from, 0)}–${fmtVal(s.to, 0)}`)
+        .join(", ");
+    } else {
+      // Merge only perfectly contiguous, unflagged segments for display.
+      const merged: { from: number; to: number }[] = [];
+      for (const s of segments) {
+        const last = merged[merged.length - 1];
+        if (last && !s.breakBefore && s.from === last.to + 1) last.to = s.to;
+        else merged.push({ from: s.from, to: s.to });
+      }
+      spanText = merged
+        .map((s) => `${fmtVal(s.from, 0)}–${fmtVal(s.to, 0)}`)
+        .join(", ");
     }
-    const spanText = merged
-      .map((s) => `${fmtVal(s.from, 0)}–${fmtVal(s.to, 0)}`)
-      .join(", ");
-    colourSummaries.push(
-      `${name} ${spanText}${notes.length > 0 ? ` — ${notes.join("; ")}` : ""}`,
-    );
+    colourSummaries.push({
+      text: `${name} ${spanText}${notes.length > 0 ? ` — ${notes.join("; ")}` : ""}`,
+      hasProblem,
+    });
   }
   lines.push({
     label: "Carton number ranges",
@@ -1471,8 +1484,8 @@ export async function readDetailFile(
       colourSummaries.length === 0
         ? "Carton ranges could not be read from the detail rows."
         : rangeProblems.length === 0
-          ? `Carton ranges continuous — ${colourSummaries.join("; ")}.`
-          : `Carton ranges — ${colourSummaries.join("; ")}.`,
+          ? `Carton ranges continuous — ${colourSummaries.map((c) => c.text).join("; ")}.`
+          : `Carton ranges — ${colourSummaries.map((c) => (c.hasProblem ? c.text : `${c.text} continuous`)).join("; ")}.`,
   });
 
   // ----- size totals ----------------------------------------------------------
@@ -1491,13 +1504,29 @@ export async function readDetailFile(
           );
         }
       }
+      // Per-size display: every size with its detail-rows number and
+      // its G.TOTAL number side by side (e.g. "S 600 = 600"), not only
+      // the summary sentence — the checker can scan the sizes in
+      // seconds and spot the one that differs.
+      const pairs: string[] = [];
+      for (const size of sizeNames) {
+        const s = statedSizes[size];
+        if (s == null) continue;
+        const d = detailSizes[size] ?? 0;
+        if (s === 0 && d === 0) continue;
+        pairs.push(
+          d === s
+            ? `${size} ${fmtVal(d, 0)} = ${fmtVal(s, 0)}`
+            : `${size} ${fmtVal(d, 0)} ≠ ${fmtVal(s, 0)}`,
+        );
+      }
       lines.push({
         label: "Size totals",
         ok: diffs.length === 0,
         text:
           diffs.length === 0
-            ? `Size totals match — every size agrees with ${grand ? "G.TOTAL" : "the SUB.TOTAL rows"}.`
-            : `Size totals differ — ${diffs.join("; ")}.`,
+            ? `Size totals match — ${pairs.join("; ")} (detail rows = ${grand ? "G.TOTAL" : "the SUB.TOTAL rows"}).`
+            : `Size totals differ — ${pairs.join("; ")}. ${diffs.join("; ")}.`,
       });
     } else if (sizeMode != null) {
       lines.push({
