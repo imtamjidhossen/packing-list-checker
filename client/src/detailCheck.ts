@@ -411,11 +411,19 @@ interface ColourBlock {
   colour: string;
   rows: BlockRow[];
   subtotal: TotalsData | null;
+  // The block's own G.TOTAL row, when the sheet prints one. A sheet can
+  // hold several colour blocks, each with its own SUB.TOTAL / G.TOTAL —
+  // the sheet total is the sum over ALL blocks, never the first block's
+  // G.TOTAL alone.
+  total: TotalsData | null;
 }
 
 interface ParsedDetail {
   blocks: ColourBlock[];
-  grand: TotalsData | null;
+  // A sheet-level G.TOTAL row (printed once, after the last colour
+  // block's SUB.TOTAL, holding the whole sheet's totals) — distinct
+  // from a block's own G.TOTAL, which repeats its block's SUB.TOTAL.
+  grandRow: TotalsData | null;
   rowCount: number;
 }
 
@@ -437,11 +445,30 @@ function totalsFromRow(row: string[], lay: FactoryLayout): TotalsData {
   };
 }
 
+// A repeated detail header row (some factories re-print the
+// COLOUR / CTN NO / CTN QTY / size header above every colour block).
+// Recognised by the size labels sitting in the size columns together
+// with a COLOUR or CTN QTY label — never by position.
+function isHeaderRow(row: string[], lay: FactoryLayout): boolean {
+  let sizeLabels = 0;
+  for (const [size, col] of Object.entries(lay.sizeCols)) {
+    if ((row[col] ?? "").trim().toUpperCase() === size) sizeLabels++;
+  }
+  if (sizeLabels < 2) return false;
+  const colourCell = cellAt(row, lay.colourCol).toLowerCase();
+  const qtyCell = cellAt(row, lay.cartonQtyCol).toLowerCase();
+  return (
+    colourCell.includes("colour") ||
+    colourCell.includes("color") ||
+    qtyCell.includes("qty")
+  );
+}
+
 function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
   const blocks: ColourBlock[] = [];
   let current: ColourBlock | null = null;
   let currentColour = "";
-  let grand: TotalsData | null = null;
+  let grandRow: TotalsData | null = null;
   let rowCount = 0;
   let emptyRun = 0;
   for (let r = lay.headerRow + 1; r < aoa.length; r++) {
@@ -456,14 +483,69 @@ function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
     emptyRun = 0;
     // Measurement-block rows carry dimension text; they are not detail rows.
     if (cells.some((c) => DIM_RE.test(c))) continue;
+    // The carton-measurement block and the per-colour SHIPMENT QTY
+    // summary sit below the detail blocks — the detail rows end there.
+    if (
+      cells.some(
+        (c) => /shipment\s*qty/i.test(c) || /carton\s*meas/i.test(c),
+      )
+    ) {
+      break;
+    }
+    // A re-printed header row starts the next colour block; it is not
+    // a detail row and must not become a colour name.
+    if (isHeaderRow(row, lay)) {
+      current = null;
+      currentColour = "";
+      continue;
+    }
     if (cells.some((c) => SUBTOTAL_RE.test(c))) {
       if (current) current.subtotal = totalsFromRow(row, lay);
       current = null;
       currentColour = "";
       continue;
     }
-    if (cells.some((c) => GRAND_RE.test(c) || /^total$/i.test(c))) {
-      grand = totalsFromRow(row, lay);
+    if (cells.some((c) => GRAND_RE.test(c))) {
+      const t = totalsFromRow(row, lay);
+      if (current) {
+        // A G.TOTAL directly after detail rows is that block's total.
+        // Parsing continues with the next block; the sheet total is
+        // summed over all blocks later.
+        current.total = t;
+        current = null;
+        currentColour = "";
+        continue;
+      }
+      // No block is open (its SUB.TOTAL already closed it). A G.TOTAL
+      // that repeats the last block's SUB.TOTAL is that block's total;
+      // anything else at this position is the sheet-level G.TOTAL —
+      // the detail rows end there (measurement / summary rows follow).
+      const last = blocks[blocks.length - 1];
+      let matchesLast = false;
+      if (last && last.total == null) {
+        if (last.subtotal) {
+          matchesLast =
+            (t.cartons != null || t.totalPcs != null) &&
+            t.cartons === last.subtotal.cartons &&
+            t.totalPcs === last.subtotal.totalPcs;
+        } else if (last.rows.length > 0) {
+          const lc = last.rows.reduce((a, r2) => a + (r2.cartons ?? 0), 0);
+          const lp = last.rows.reduce((a, r2) => a + (r2.totalPcs ?? 0), 0);
+          matchesLast =
+            (t.cartons != null || t.totalPcs != null) &&
+            (t.cartons == null || t.cartons === lc) &&
+            (t.totalPcs == null || t.totalPcs === lp);
+        }
+      }
+      if (matchesLast && last) {
+        last.total = t;
+        continue;
+      }
+      grandRow = t;
+      break;
+    }
+    if (cells.some((c) => /^total$/i.test(c) || /^total\s*=$/i.test(c))) {
+      // A lone TOTAL row below the blocks ends the detail section.
       break;
     }
     // Colour carry-down: the name is printed on the first row of a block
@@ -493,6 +575,34 @@ function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
     }
     const cartons = numAt(row, lay.cartonQtyCol);
     const totalPcs = numAt(row, lay.totalPcsCol);
+    // An unlabelled block-totals row: several size totals, no carton
+    // range, the size cells add up to the row's TOTAL, and its carton
+    // count equals the current block's detail-row sum. It closes the
+    // block instead of being read as a detail row.
+    if (
+      current &&
+      cartons != null &&
+      totalPcs != null &&
+      fileFrom == null &&
+      fileTo == null
+    ) {
+      const sizeSum = Object.values(sizeVals).reduce((a, b) => a + b, 0);
+      const nonZeroSizes = Object.values(sizeVals).filter((v) => v > 0).length;
+      const blockCartons = current.rows.reduce(
+        (a, r2) => a + (r2.cartons ?? 0),
+        0,
+      );
+      if (
+        nonZeroSizes >= 2 &&
+        Math.abs(sizeSum - totalPcs) <= 0.5 &&
+        blockCartons === cartons
+      ) {
+        current.subtotal = totalsFromRow(row, lay);
+        current = null;
+        currentColour = "";
+        continue;
+      }
+    }
     if (
       cartons == null &&
       totalPcs == null &&
@@ -501,7 +611,7 @@ function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
       continue;
     }
     if (!current) {
-      current = { colour: currentColour, rows: [], subtotal: null };
+      current = { colour: currentColour, rows: [], subtotal: null, total: null };
       blocks.push(current);
     }
     if (current.colour === "" && currentColour !== "") {
@@ -517,7 +627,77 @@ function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
     });
     rowCount++;
   }
-  return { blocks, grand, rowCount };
+  // Drop template blocks (a full set of size rows with every quantity
+  // blank or zero and zero totals): they are unused factory templates,
+  // not colours in this shipment.
+  const kept = blocks.filter((b) => {
+    const hasActive = b.rows.some((r) => r.cartons != null && r.cartons > 0);
+    const t = b.total ?? b.subtotal;
+    const hasTotals =
+      t != null && ((t.cartons ?? 0) > 0 || (t.totalPcs ?? 0) > 0);
+    return hasActive || hasTotals;
+  });
+  return { blocks: kept, grandRow, rowCount };
+}
+
+// ---------------------------------------------------------------------------
+// Sheet summary: the totals the sheet itself prints below the blocks
+// (measurement-block "TOTAL =" cartons, TOTAL NET / GROSS WEIGHT labels,
+// and the per-colour SHIPMENT QTY summary's "IN TOTAL" row). These are
+// the sheet's own stated totals; block sums are the cross-check.
+// ---------------------------------------------------------------------------
+
+function scanSheetSummary(
+  aoa: string[][],
+  lay: FactoryLayout,
+): TotalsData | null {
+  const out: TotalsData = {
+    cartons: null,
+    sizeVals: {},
+    totalPcs: null,
+    net: null,
+    gross: null,
+  };
+  let found = false;
+  for (const row of aoa) {
+    if (!row.some((c) => /^in\s*total/i.test((c ?? "").trim()))) continue;
+    const t = totalsFromRow(row, lay);
+    if (t.totalPcs != null) {
+      out.totalPcs = t.totalPcs;
+      found = true;
+    }
+    if (Object.keys(t.sizeVals).length > 0) {
+      out.sizeVals = t.sizeVals;
+      found = true;
+    }
+    break;
+  }
+  for (const row of aoa) {
+    if (!row.some((c) => /^total\s*=$/i.test((c ?? "").trim()))) continue;
+    const v = numAt(row, lay.cartonQtyCol);
+    if (v != null) {
+      out.cartons = v;
+      found = true;
+    }
+    break;
+  }
+  const net = labelValue(aoa, /total\s*net\s*weight/i);
+  if (net.value != null && !net.isError) {
+    const v = parseCellNum(net.value);
+    if (v != null) {
+      out.net = v;
+      found = true;
+    }
+  }
+  const gross = labelValue(aoa, /total\s*gross\s*weight/i);
+  if (gross.value != null && !gross.isError) {
+    const v = parseCellNum(gross.value);
+    if (v != null) {
+      out.gross = v;
+      found = true;
+    }
+  }
+  return found ? out : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -807,9 +987,69 @@ export async function readDetailFile(
   const aoa = sheets.get(packingName) ?? [];
   const parsed = parseDetailRows(aoa, lay);
   if (parsed.rowCount === 0) return notRecognised;
-  const { blocks, grand } = parsed;
+  const { blocks } = parsed;
   const allRows = blocks.flatMap((b) => b.rows);
   const blockName = (b: ColourBlock): string => b.colour || "All rows";
+
+  // ----- sheet totals ---------------------------------------------------------
+  // The sheet total is the sum over ALL colour blocks (each block's
+  // G.TOTAL, or its SUB.TOTAL when no G.TOTAL is printed), with the
+  // sheet's own printed summary (measurement "TOTAL =" row, TOTAL NET /
+  // GROSS WEIGHT labels, SHIPMENT QTY "IN TOTAL" row) taking precedence
+  // where the sheet states it — the first block's G.TOTAL is never the
+  // sheet total on its own.
+  const sheetSummary = scanSheetSummary(aoa, lay);
+  const blockTotals = blocks.map((b) => b.total ?? b.subtotal);
+  const sumBlockField = (
+    pick: (t: TotalsData) => number | null,
+  ): number | null => {
+    let s: number | null = null;
+    for (const t of blockTotals) {
+      if (!t) continue;
+      const v = pick(t);
+      if (v != null) s = (s ?? 0) + v;
+    }
+    return s;
+  };
+  const grand: TotalsData | null = (() => {
+    const hasBlockTotals = blockTotals.some((t) => t != null);
+    if (!hasBlockTotals && !sheetSummary && !parsed.grandRow) return null;
+    const sizeVals: Record<string, number> = {};
+    if (sheetSummary && Object.keys(sheetSummary.sizeVals).length > 0) {
+      Object.assign(sizeVals, sheetSummary.sizeVals);
+    } else if (
+      parsed.grandRow &&
+      Object.keys(parsed.grandRow.sizeVals).length > 0
+    ) {
+      Object.assign(sizeVals, parsed.grandRow.sizeVals);
+    } else {
+      for (const t of blockTotals) {
+        if (!t) continue;
+        for (const [s, v] of Object.entries(t.sizeVals)) {
+          sizeVals[s] = (sizeVals[s] ?? 0) + v;
+        }
+      }
+    }
+    return {
+      cartons:
+        sheetSummary?.cartons ??
+        parsed.grandRow?.cartons ??
+        sumBlockField((t) => t.cartons),
+      sizeVals,
+      totalPcs:
+        sheetSummary?.totalPcs ??
+        parsed.grandRow?.totalPcs ??
+        sumBlockField((t) => t.totalPcs),
+      net:
+        sheetSummary?.net ??
+        parsed.grandRow?.net ??
+        sumBlockField((t) => t.net),
+      gross:
+        sheetSummary?.gross ??
+        parsed.grandRow?.gross ??
+        sumBlockField((t) => t.gross),
+    };
+  })();
 
   // ----- sheet inventory ------------------------------------------------------
   // Every sheet that holds a colour / carton detail table is a style
@@ -910,13 +1150,6 @@ export async function readDetailFile(
   const statedSizes: Record<string, number> = {};
   if (grand && Object.keys(grand.sizeVals).length > 0) {
     Object.assign(statedSizes, grand.sizeVals);
-  } else {
-    for (const b of blocks) {
-      if (!b.subtotal) continue;
-      for (const [s, v] of Object.entries(b.subtotal.sizeVals)) {
-        statedSizes[s] = (statedSizes[s] ?? 0) + v;
-      }
-    }
   }
   const sumSizes = (mode: "perCarton" | "rowTotal"): Record<string, number> => {
     const out: Record<string, number> = {};
@@ -966,10 +1199,12 @@ export async function readDetailFile(
   const rowPieces = (r: BlockRow): number | null => {
     // A zero row (blank / zero CTN QTY) contributes exactly zero pieces.
     if (isZeroRow(r)) return 0;
+    // The file's own TOTAL column wins when it holds a value; otherwise
+    // the row's pieces are CTN QTY × its pcs-per-carton size value.
+    if (r.totalPcs != null) return r.totalPcs;
     const s = Object.values(r.sizeVals).reduce((x, y) => x + y, 0);
     if (sizeMode === "perCarton") return s * (r.cartons ?? 0);
     if (sizeMode === "rowTotal") return s;
-    if (r.totalPcs != null) return r.totalPcs;
     if (r.pcsPerCarton != null && r.cartons != null) {
       return r.pcsPerCarton * r.cartons;
     }
@@ -1008,30 +1243,32 @@ export async function readDetailFile(
     if (v.value != null) statedCbm = parseCellNum(v.value);
   }
 
-  // SUB.TOTAL cross-checks per colour block (zero rows skipped).
+  // SUB.TOTAL / G.TOTAL cross-checks per colour block (zero rows skipped).
   const totalsProblems: string[] = [];
   for (const b of blocks) {
-    if (!b.subtotal) continue;
     const bActive = b.rows.filter((r) => !isZeroRow(r));
-    if (b.subtotal.cartons != null && bActive.length > 0) {
-      const bCartons = bActive.reduce((a, r) => a + (r.cartons ?? 0), 0);
-      if (bCartons !== b.subtotal.cartons) {
+    const bCartons = bActive.reduce((a, r) => a + (r.cartons ?? 0), 0);
+    let bPieces = 0;
+    let bComplete = bActive.length > 0;
+    for (const r of bActive) {
+      const p = rowPieces(r);
+      if (p == null) bComplete = false;
+      else bPieces += p;
+    }
+    const checks: { kind: string; tot: TotalsData | null }[] = [
+      { kind: "SUB.TOTAL", tot: b.subtotal },
+      { kind: "G.TOTAL", tot: b.total },
+    ];
+    for (const { kind, tot } of checks) {
+      if (!tot) continue;
+      if (tot.cartons != null && bActive.length > 0 && bCartons !== tot.cartons) {
         totalsProblems.push(
-          `Colour ${blockName(b)}: detail rows add up to ${fmtVal(bCartons, 0)} cartons but its SUB.TOTAL says ${fmtVal(b.subtotal.cartons, 0)} cartons (difference ${fmtDiff(bCartons - b.subtotal.cartons, 0)}).`,
+          `Colour ${blockName(b)}: detail rows add up to ${fmtVal(bCartons, 0)} cartons but its ${kind} says ${fmtVal(tot.cartons, 0)} cartons (difference ${fmtDiff(bCartons - tot.cartons, 0)}).`,
         );
       }
-    }
-    if (b.subtotal.totalPcs != null) {
-      let bPieces = 0;
-      let complete = bActive.length > 0;
-      for (const r of bActive) {
-        const p = rowPieces(r);
-        if (p == null) complete = false;
-        else bPieces += p;
-      }
-      if (complete && bPieces !== b.subtotal.totalPcs) {
+      if (tot.totalPcs != null && bComplete && bPieces !== tot.totalPcs) {
         totalsProblems.push(
-          `Colour ${blockName(b)}: detail rows add up to ${fmtVal(bPieces, 0)} pcs but its SUB.TOTAL says ${fmtVal(b.subtotal.totalPcs, 0)} pcs (difference ${fmtDiff(bPieces - b.subtotal.totalPcs, 0)}).`,
+          `Colour ${blockName(b)}: detail rows add up to ${fmtVal(bPieces, 0)} pcs but its ${kind} says ${fmtVal(tot.totalPcs, 0)} pcs (difference ${fmtDiff(bPieces - tot.totalPcs, 0)}).`,
         );
       }
     }
@@ -1150,6 +1387,18 @@ export async function readDetailFile(
           rangeProblems.push(`Colour ${name}: ${dup}.`);
         }
       }
+      // Range/qty mismatch: the file's STATED from/to span must cover
+      // exactly CTN QTY cartons. The stated end is never recomputed
+      // (no from+qty−1), so a span that disagrees with the quantity is
+      // flagged with the file's own numbers.
+      if (r.fileFrom != null && r.fileTo != null && r.fileTo >= r.fileFrom) {
+        const span = r.fileTo - r.fileFrom + 1;
+        if (span !== qty) {
+          const msg = `range ${fmtVal(r.fileFrom, 0)}–${fmtVal(r.fileTo, 0)} spans ${fmtVal(span, 0)} cartons but qty is ${fmtVal(qty, 0)}`;
+          notes.push(msg);
+          rangeProblems.push(`Colour ${name}: ${msg}.`);
+        }
+      }
       // A segment that overlaps or follows a gap stays isolated in the
       // summary, and so does the one right after an overlap — that is
       // what makes "1–53, 53–109" readable as a duplicate.
@@ -1177,10 +1426,10 @@ export async function readDetailFile(
   }
   lines.push({
     label: "Carton number ranges",
-    ok: rangeProblems.length === 0,
+    ok: colourSummaries.length > 0 && rangeProblems.length === 0,
     text:
       colourSummaries.length === 0
-        ? "No carton ranges could be read from the detail rows."
+        ? "Carton ranges could not be read from the detail rows."
         : rangeProblems.length === 0
           ? `Carton ranges continuous — ${colourSummaries.join("; ")}.`
           : `Carton ranges — ${colourSummaries.join("; ")}.`,

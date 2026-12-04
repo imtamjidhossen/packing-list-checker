@@ -5,6 +5,11 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Taught the parser the RKG header that has no "CTN QTY" label: the
+  carton column is now found as the column just left of the first size
+  column and confirmed against the rows, all colour blocks are summed
+  (Sound sheet: 84 cartons / 8,400 pcs), and the balance sentence is
+  shown whenever styles are unchecked, even if figures are missing.
 - Fixed the RKG factory layout in the standalone public version: sheets
   with several colour blocks are now summed in full (the Sound sheet reads
   84 cartons / 8,400 pcs, not just its first block), carton ranges are

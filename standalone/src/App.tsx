@@ -538,6 +538,10 @@ function analyze(
   tolerancePct: number,
   dummy: FigureSet,
   fin: FigureSet,
+  // True when the detail check covered only part of the shipment
+  // (some style sheets were NOT checked): no balance may be computed
+  // against the full order qty from partial figures.
+  partialCheck = false,
 ): Analysis {
   const issues: Issue[] = [];
   const incompleteReasons: string[] = [];
@@ -672,14 +676,23 @@ function analyze(
   // ----- short shipment -------------------------------------------------------
   // The remaining quantity is always called the "balance". A shortage
   // beyond the tolerance can never pass as OK; within tolerance the
-  // balance line is still shown.
+  // balance line is still shown. When only part of the shipment was
+  // checked (some style sheets NOT checked), no balance is computed
+  // against the full order qty — the balance simply cannot be
+  // confirmed until all styles are checked.
   let shortBalance = 0;
   let shortPct = 0;
-  if (fShip != null && orderQtyNum != null && orderQtyNum > 0 && fShip < orderQtyNum) {
+  if (!partialCheck && fShip != null && orderQtyNum != null && orderQtyNum > 0 && fShip < orderQtyNum) {
     shortBalance = orderQtyNum - fShip;
     shortPct = Math.round((shortBalance / orderQtyNum) * 10000) / 100;
   }
   const shortBeyond = shortBalance > 0 && shortPct > tolerancePct;
+  if (partialCheck && fShip != null && orderQtyNum != null && orderQtyNum > 0 && fShip < orderQtyNum) {
+    issues.push({
+      text: "Balance cannot be confirmed until all styles are checked.",
+      blocking: false,
+    });
+  }
   if (shortBalance > 0) {
     issues.push({
       text: shortBeyond
@@ -1400,7 +1413,7 @@ export function App() {
   const [factory, setFactory] = useState(draft?.factory ?? SAMPLE.factory);
   const [buyer, setBuyer] = useState(draft?.buyer ?? "Payperwear");
   const [style, setStyle] = useState(draft?.style ?? "");
-  const [invoiceNo, setInvoiceNo] = useState(draft?.invoiceNo ?? "");
+  const [invoiceNo, setInvoiceNo] = useState(draft?.invoiceNo ?? SAMPLE.invoiceNo);
   const [container, setContainer] = useState(draft?.container ?? "");
   const [containerType, setContainerType] = useState(draft?.containerType ?? "");
   const [containerCount, setContainerCount] = useState(draft?.containerCount ?? "");
@@ -1480,9 +1493,25 @@ export function App() {
     return n != null && n >= 0 ? n : 0;
   }, [tolerancePct]);
 
+  // True when the last detail check left some style sheets unchecked
+  // (this session's result, or a saved check's multi-sheet summary):
+  // the balance sentence is shown instead of any computed balance.
+  const stylesUnchecked =
+    (detailResult?.uncheckedSheets.length ?? 0) > 0 ||
+    /^This file has \d+ style sheets:/m.test(savedDetailSummary);
+
   const analysis = useMemo(
-    () => analyze(poNumber, factory, orderQty, toleranceNum, dummy, fin),
-    [poNumber, factory, orderQty, toleranceNum, dummy, fin],
+    () =>
+      analyze(
+        poNumber,
+        factory,
+        orderQty,
+        toleranceNum,
+        dummy,
+        fin,
+        stylesUnchecked,
+      ),
+    [poNumber, factory, orderQty, toleranceNum, dummy, fin, stylesUnchecked],
   );
 
   // ----- detail-check status --------------------------------------------------
@@ -1537,21 +1566,21 @@ export function App() {
 
   // ----- effective verdict ------------------------------------------------------
   // Priority order: (i) a detail-check Problem, a detail check that was
-  // not run, unchecked style sheets, document errors, or a short
-  // shipment beyond tolerance → Hold. Hold conditions outrank
-  // "Incomplete": Incomplete is only for missing user inputs when no
-  // check has failed — when figures are also blank, that is listed as
-  // an additional reason under the Hold. (ii) Document errors block
-  // "OK to proceed": with changed figures → Amend booking + "Corrected
-  // file required"; with matching figures → Hold. (iii) OK only when
-  // the summary figures, the detail check and the document scan all
-  // pass. A skipped or failed check never makes the verdict less
-  // strict.
+  // not run, unchecked style sheets, or a short shipment beyond
+  // tolerance → Hold. (ii) Document errors block "OK to proceed": with
+  // changed figures → Amend booking + "Corrected file required"; with
+  // matching figures → Hold. (iii) OK only when the summary figures,
+  // the detail check and the document scan all pass. A skipped or
+  // failed check never makes the verdict less strict.
   const effective = useMemo(() => {
     const base = analysis;
     let verdict: Verdict = base.verdict;
     const holdReasons: string[] = [];
     let shortHeading = false;
+    // Hold conditions are gathered even when figures are missing: a
+    // failed or skipped check outranks "Incomplete". Incomplete is
+    // only for missing user inputs when no check has failed; missing
+    // figures are then listed as additional reasons under Hold.
     if (!detailStatus.ran) {
       holdReasons.push(
         "Detail check not run yet — upload the final packing list file with the Final figures and confirm the detail check before handover.",
@@ -1566,13 +1595,7 @@ export function App() {
           "Some style sheets in the file were NOT checked.",
       );
     }
-    if (base.shortBalance > 0 && detailStatus.unchecked.length > 0) {
-      // A partial check (some styles unchecked) must never produce a
-      // short-shipment balance against the full order qty.
-      holdReasons.push(
-        "Balance cannot be confirmed until all styles are checked.",
-      );
-    } else if (base.shortBeyond) {
+    if (base.shortBeyond && detailStatus.unchecked.length === 0) {
       holdReasons.push(
         `Short shipment — buyer confirmation required for the balance of ${fmtVal(base.shortBalance, 0)} pcs before handover.`,
       );
@@ -1592,9 +1615,6 @@ export function App() {
     if (holdReasons.length > 0) {
       verdict = "hold";
     } else if (detailStatus.docErrors.length > 0) {
-      // With blank figures there is no booking match to amend against,
-      // so document errors hold the shipment; with complete figures the
-      // usual rule applies (changed → Amend, matching → Hold).
       verdict =
         base.verdict === "incomplete"
           ? "hold"
@@ -1646,22 +1666,6 @@ export function App() {
       detailStatus.docIncomplete != null ||
       detailStatus.unchecked.length > 0;
     return { verdict, reasons, reasonLine, shortHeading, correctionPending };
-  }, [analysis, detailStatus]);
-
-  // Issues as shown in the warnings panel, the report and the PDF.
-  // While style sheets are unchecked, a short-shipment issue computed
-  // against the full order qty is replaced by the honest wording —
-  // the balance cannot be confirmed from a partial check.
-  const displayIssues = useMemo(() => {
-    if (detailStatus.unchecked.length === 0) return analysis.issues;
-    return analysis.issues.map((i) =>
-      i.text.startsWith("Short shipment")
-        ? {
-            ...i,
-            text: "Balance cannot be confirmed until all styles are checked.",
-          }
-        : i,
-    );
   }, [analysis, detailStatus]);
 
   // Autosave the typed inputs on this device.
@@ -2050,6 +2054,12 @@ export function App() {
 
   // ----- shared text blocks ---------------------------------------------------
   const excessLine = useMemo(() => {
+    // Whenever some style sheets were NOT checked, the balance line is
+    // the unconfirmed-balance sentence — regardless of whether the
+    // figures needed for an excess/shortage computation are present.
+    if (stylesUnchecked) {
+      return "Balance cannot be confirmed until all styles are checked.";
+    }
     if (analysis.excessPcs == null || analysis.excessPct == null) {
       return "Excess over order: — (order qty or final ship qty missing)";
     }
@@ -2057,16 +2067,10 @@ export function App() {
       return `Excess over order: +${fmtVal(analysis.excessPcs, 0)} pcs (${fmtPct(analysis.excessPct)})`;
     }
     if (analysis.excessPcs < 0) {
-      // When some style sheets were not checked, the checked figures
-      // cover only part of the shipment — no balance against the full
-      // order qty may be stated.
-      if (detailStatus.unchecked.length > 0) {
-        return "Balance cannot be confirmed until all styles are checked.";
-      }
       return `Short by ${fmtVal(Math.abs(analysis.excessPcs), 0)} pcs — balance of ${fmtVal(Math.abs(analysis.excessPcs), 0)} pcs not shipped (${fmtPct(analysis.excessPct)})`;
     }
     return "Ship qty is exactly the order qty (no excess)";
-  }, [analysis, detailStatus]);
+  }, [analysis, stylesUnchecked]);
 
   // ----- Version 3 derived values: container fit + cut-off countdown --------
   const fit = useMemo(
@@ -2126,15 +2130,10 @@ export function App() {
   // ----- email drafts -----------------------------------------------------------
   const shortLine = useMemo(() => {
     if (analysis.shortBalance <= 0) return null;
-    // Partial coverage (unchecked style sheets): the balance against
-    // the full order qty cannot be confirmed — say exactly that.
-    if (detailStatus.unchecked.length > 0) {
-      return "Balance cannot be confirmed until all styles are checked.";
-    }
     return analysis.shortBeyond
       ? `Short shipment — buyer confirmation required for the balance of ${fmtVal(analysis.shortBalance, 0)} pcs before handover.`
       : `Short shipment within tolerance — the balance of ${fmtVal(analysis.shortBalance, 0)} pcs was not shipped.`;
-  }, [analysis, detailStatus]);
+  }, [analysis]);
 
   const draftA = useMemo(() => {
     const po = poNumber.trim() || "—";
@@ -2286,9 +2285,9 @@ export function App() {
     } else {
       for (const r of effective.reasons) lines.push(`- ${r}`);
     }
-    if (displayIssues.some((i) => !i.blocking)) {
+    if (analysis.issues.some((i) => !i.blocking)) {
       lines.push("", "WARNINGS:");
-      for (const i of displayIssues) {
+      for (const i of analysis.issues) {
         if (!i.blocking) lines.push(`- ${i.text}`);
       }
     }
@@ -2308,7 +2307,7 @@ export function App() {
       for (const l of detailText.split("\n")) lines.push(`- ${l}`);
     }
     return lines.join("\n");
-  }, [analysis, effective, headerLines, diffTableText, fit, detailResult, savedDetailSummary, displayIssues]);
+  }, [analysis, effective, headerLines, diffTableText, fit, detailResult, savedDetailSummary]);
 
   // ----- handlers ---------------------------------------------------------------
   const copyText = async (text: string, which: string) => {
@@ -2396,7 +2395,7 @@ export function App() {
       y += 3;
       line(`VERDICT: ${verdictHeading}`, 13, true, 1);
       for (const r of displayReasons) line(`- ${r}`, 10.5, false, 0.5);
-      const notes = displayIssues.filter((i) => !i.blocking);
+      const notes = analysis.issues.filter((i) => !i.blocking);
       if (notes.length > 0) {
         y += 2;
         line("Warnings", 12, true, 1);
@@ -2533,17 +2532,17 @@ export function App() {
       setDetailResult(result);
       setSavedDetailSummary("");
       // Remember this factory's layout for next time (the confirm screen
-      // is still shown on every upload) — but only when the parse
-      // passed its totals check. A failed parse is never saved: reusing
-      // a bad layout made the same file fill different figures on
-      // different runs. The layout stays pending until a factory name
-      // is present — the effect below saves it then — and the message
-      // tells the user that, so nothing is silently skipped.
+      // is still shown on every upload) — but only when the parse passed
+      // its totals check, so a failed parse never overwrites a good
+      // saved layout with unstable figures. The layout stays pending
+      // until a factory name is present — the effect below saves it
+      // then — and the message tells the user that, so nothing is
+      // silently skipped.
       let layoutNote = "";
-      const totalsLine = result.lines.find(
-        (l) => l.label === "Detail row totals",
+      const totalsPassed = result.lines.some(
+        (l) => l.label === "Detail row totals" && l.ok,
       );
-      if (result.layout && totalsLine?.ok) {
+      if (result.layout && totalsPassed) {
         setPendingLayout(result.layout);
         if (factory.trim() === "") {
           layoutNote =
@@ -2917,7 +2916,7 @@ export function App() {
                   role="radio"
                   aria-checked={theme === o.v}
                   onClick={() => setTheme(o.v)}
-                  className="flex min-h-[48px] items-center justify-center rounded-full px-2.5 py-1 text-[11px] font-semibold sm:px-3 sm:text-[13px]"
+                  className="min-h-[44px] rounded-full px-2 py-1 text-[11px] font-semibold sm:px-3 sm:text-[13px]"
                   style={{
                     backgroundColor:
                       theme === o.v ? "var(--accent)" : "transparent",
@@ -4064,7 +4063,7 @@ export function App() {
           </section>
 
           {/* Warnings */}
-          {displayIssues.length > 0 || detailWarnings.length > 0 ? (
+          {analysis.issues.length > 0 || detailWarnings.length > 0 ? (
             <section
               className={`rounded-[var(--radius)] border p-4 shadow-[var(--shadow)] ${stepCls(5)} md:order-5`}
               style={{
@@ -4077,7 +4076,7 @@ export function App() {
                 ⚠ Warnings
               </h2>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-base text-[var(--text)]">
-                {displayIssues.map((issue) => (
+                {analysis.issues.map((issue) => (
                   <li key={issue.text}>{issue.text}</li>
                 ))}
                 {detailWarnings.map((w) => (
