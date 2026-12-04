@@ -1,1 +1,0 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"bun run build","framework":null,"installCommand":"echo BUILD-CWD=$(pwd); ls -la; echo ---PARENT---; ls -la ..; bun install","outputDirectory":"dist"}
