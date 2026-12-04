@@ -5,6 +5,14 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Fixed the RKG factory layout in the standalone public version: sheets
+  with several colour blocks are now summed in full (the Sound sheet reads
+  84 cartons / 8,400 pcs, not just its first block), carton ranges are
+  checked against the numbers the file itself states, a verdict can never
+  be built on partial figures, Hold always outranks Incomplete, the
+  balance line is only shown when the whole shipment was checked, factory
+  layouts are saved only when a file parses cleanly, all buttons are at
+  least 44px tall, and the sample data now includes the invoice number.
 - Applied thirteen fixes from shadow tests on real factory files: detail
   totals are always summed and shown, the verdict can never say OK when a
   check failed or was skipped, short shipments show the balance still owed,
