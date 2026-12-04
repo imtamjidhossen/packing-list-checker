@@ -8,6 +8,29 @@
 // invoice-sheet mismatch). It never invents a figure: when the layout
 // cannot be recognised it reports that plainly and the app falls back
 // to manual entry.
+//
+// Ahsan-style layout notes (the common factory format):
+// - The packing-list sheet is the one titled "FINAL PACKING LIST" with a
+//   header row COLOUR / CTN NO (from) / CTN NO (to) / CTN QTY / sizes /
+//   TOTAL / TTL N WT / TTL G WT. Bill-of-lading, certificate-of-origin,
+//   bill-of-entry, invoice and summary sheets are never used for detail
+//   rows.
+// - The colour name is printed only on the first row of each colour
+//   block; blank colour cells below it belong to the same colour until
+//   the block's SUB.TOTAL row. The colour is carried down, so a block is
+//   never reported as "(no colour)".
+// - CTN NO from/to cells are formulas, so carton ranges are computed
+//   from CTN QTY cumulatively per colour (numbering restarts at 1 for
+//   each colour) and cross-checked against the file's own numbers only
+//   when the file stores real values there. A formula cell is never
+//   reported as "missing".
+// - Each detail row is one size line: the size columns hold
+//   pieces-per-carton and the row's pieces are pieces-per-carton ×
+//   CTN QTY. The TOTAL column is a formula, so pieces are computed from
+//   the base values and checked against SUB.TOTAL / G.TOTAL.
+// - Carton measurements live in their own block below the totals
+//   ("58 x 39 x 33 cm" text, cartons per size, CBM per size); CBM is
+//   recomputed from those dimensions.
 
 // ---------------------------------------------------------------------------
 // Small formatting helpers (kept local so this module has no app imports)
@@ -42,6 +65,9 @@ function errorCode(raw: string): string | null {
   return m ? t.toUpperCase() : null;
 }
 
+const DIM_RE =
+  /(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/;
+
 // ---------------------------------------------------------------------------
 // Detail checker types
 // ---------------------------------------------------------------------------
@@ -69,6 +95,8 @@ export interface FactoryLayout {
   wCol: number;
   hCol: number;
   cbmCol: number;
+  netTotalCol: number;
+  grossTotalCol: number;
 }
 
 export interface DetailFigures {
@@ -83,6 +111,11 @@ export interface DetailResult {
   recognised: boolean;
   lines: DetailLine[];
   docErrors: string[];
+  // Set when part of the document scan could not be performed (a header
+  // field not found, an invoice number with nothing to compare against).
+  // "No document errors found" is only reported when this is null and
+  // docErrors is empty — the scan never defaults to clean.
+  docCheckNote: string | null;
   warnings: string[];
   figures: DetailFigures;
   poNumber: string | null;
@@ -96,21 +129,6 @@ const SIZE_NAMES = new Set([
   "XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL", "XXXXL",
   "3XL", "4XL", "5XL", "6XL",
 ]);
-
-interface DetailRow {
-  colour: string;
-  style: string;
-  from: number | null;
-  to: number | null;
-  cartons: number | null;
-  sizeVals: Record<string, number>;
-  totalPcs: number | null;
-  pcsPerCarton: number | null;
-  dimText: string;
-  l: number | null;
-  w: number | null;
-  h: number | null;
-}
 
 function cellAt(row: string[], idx: number): string {
   if (idx < 0) return "";
@@ -141,7 +159,7 @@ function labelValue(
       }
       for (let k = c + 1; k < Math.min(row.length, c + 5); k++) {
         const v = (row[k] ?? "").trim();
-        if (v !== "") {
+        if (v !== "" && !/^[:\-–—\s]+$/.test(v)) {
           return { found: true, value: v, isError: errorCode(v) != null };
         }
       }
@@ -151,8 +169,49 @@ function labelValue(
   return { found: false, value: null, isError: false };
 }
 
+// Scan for a labelled header field in the rows above the detail header:
+// the label sits in one cell and its value in a cell to the right (often
+// two columns over, with a ":" cell between). Returns the value, the
+// spreadsheet error code when the value cell shows one (#REF! etc.), or
+// found=false when the label itself is absent.
+interface HeaderFieldResult {
+  value: string | null;
+  problem: string | null;
+  found: boolean;
+}
+
+function scanHeaderField(
+  aoa: string[][],
+  re: RegExp,
+  maxRow: number,
+): HeaderFieldResult {
+  for (let r = 0; r < Math.min(aoa.length, maxRow); r++) {
+    const row = aoa[r] ?? [];
+    for (let c = 0; c < row.length; c++) {
+      const cell = (row[c] ?? "").trim();
+      if (cell.length > 42 || !re.test(cell)) continue;
+      const colon = cell.indexOf(":");
+      if (colon >= 0) {
+        const after = cell.slice(colon + 1).trim();
+        if (after !== "") {
+          const code = errorCode(after);
+          return { value: code ? null : after, problem: code, found: true };
+        }
+      }
+      for (let k = c + 1; k < Math.min(row.length, c + 7); k++) {
+        const v = (row[k] ?? "").trim();
+        if (v === "" || /^[:\-–—\s]+$/.test(v)) continue;
+        const code = errorCode(v);
+        return { value: code ? null : v, problem: code, found: true };
+      }
+      return { value: null, problem: null, found: true };
+    }
+  }
+  return { value: null, problem: null, found: false };
+}
+
 function detectLayout(aoa: string[][], sheetName: string): FactoryLayout | null {
-  const maxRow = Math.min(aoa.length, 60);
+  const maxRow = Math.min(aoa.length, 80);
   for (let r = 0; r < maxRow; r++) {
     const row = aoa[r] ?? [];
     let colourCol = -1;
@@ -181,6 +240,8 @@ function detectLayout(aoa: string[][], sheetName: string): FactoryLayout | null 
       wCol: -1,
       hCol: -1,
       cbmCol: -1,
+      netTotalCol: -1,
+      grossTotalCol: -1,
     };
     let hasCartonCol = false;
     for (let c = 0; c < row.length; c++) {
@@ -205,10 +266,13 @@ function detectLayout(aoa: string[][], sheetName: string): FactoryLayout | null 
         if (layout.cartonQtyCol < 0) layout.cartonQtyCol = c;
         hasCartonCol = true;
       } else if (
-        (t.includes("carton") || t.includes("ctn")) &&
-        (t.includes("no") || t.includes("number") || t.includes("range") || t.includes("sl"))
+        /(ctn|carton)\s*(no|number)/.test(t) ||
+        t.includes("carton range") ||
+        t.includes("ctn range")
       ) {
-        if (layout.rangeCol < 0) layout.rangeCol = c;
+        // CTN NO appears twice in the Ahsan header: from, then to.
+        if (layout.fromCol < 0) layout.fromCol = c;
+        else if (layout.toCol < 0) layout.toCol = c;
         hasCartonCol = true;
       } else if (t === "from" || t.includes("carton from")) layout.fromCol = c;
       else if (t === "to" || t === "upto" || t === "up to") layout.toCol = c;
@@ -218,10 +282,21 @@ function detectLayout(aoa: string[][], sheetName: string): FactoryLayout | null 
       ) {
         layout.pcsPerCartonCol = c;
       } else if (
-        t.includes("total") &&
-        (t.includes("pcs") || t.includes("qty") || t.includes("pieces") || t.includes("quantity"))
+        (t.includes("ttl") || t.includes("total")) &&
+        (t.includes("net") || /\bn\s*wt/.test(t) || t.includes("n.wt"))
       ) {
-        layout.totalPcsCol = c;
+        if (layout.netTotalCol < 0) layout.netTotalCol = c;
+      } else if (
+        (t.includes("ttl") || t.includes("total")) &&
+        (t.includes("gross") || /\bg\s*wt/.test(t) || t.includes("g.wt"))
+      ) {
+        if (layout.grossTotalCol < 0) layout.grossTotalCol = c;
+      } else if (
+        t === "total" ||
+        (t.includes("total") &&
+          (t.includes("pcs") || t.includes("qty") || t.includes("pieces") || t.includes("quantity")))
+      ) {
+        if (layout.totalPcsCol < 0) layout.totalPcsCol = c;
       } else if (SIZE_NAMES.has(raw.toUpperCase()) || /^\d{2,3}$/.test(raw)) {
         // Size names come before the L/W/H checks: a size column headed
         // "L" is a size, not a length.
@@ -243,80 +318,307 @@ function detectLayout(aoa: string[][], sheetName: string): FactoryLayout | null 
   return null;
 }
 
-function parseDetailRows(
-  aoa: string[][],
-  layout: FactoryLayout,
-): { rows: DetailRow[]; totalRow: string[] | null } {
-  const rows: DetailRow[] = [];
-  let totalRow: string[] | null = null;
+// Layouts saved by earlier builds may lack the newest fields; fill any
+// missing column index with -1 so nothing reads an undefined column.
+function normalizeLayout(lay: FactoryLayout): FactoryLayout {
+  const num = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : -1;
+  return {
+    sheetName: typeof lay.sheetName === "string" ? lay.sheetName : "",
+    headerRow:
+      typeof lay.headerRow === "number" && Number.isFinite(lay.headerRow)
+        ? lay.headerRow
+        : 0,
+    colourCol: num(lay.colourCol),
+    styleCol: num(lay.styleCol),
+    rangeCol: num(lay.rangeCol),
+    fromCol: num(lay.fromCol),
+    toCol: num(lay.toCol),
+    cartonQtyCol: num(lay.cartonQtyCol),
+    sizeCols:
+      lay.sizeCols && typeof lay.sizeCols === "object" ? lay.sizeCols : {},
+    totalPcsCol: num(lay.totalPcsCol),
+    pcsPerCartonCol: num(lay.pcsPerCartonCol),
+    dimCol: num(lay.dimCol),
+    lCol: num(lay.lCol),
+    wCol: num(lay.wCol),
+    hCol: num(lay.hCol),
+    cbmCol: num(lay.cbmCol),
+    netTotalCol: num(lay.netTotalCol),
+    grossTotalCol: num(lay.grossTotalCol),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Detail rows: colour blocks with SUB.TOTAL / G.TOTAL rows
+// ---------------------------------------------------------------------------
+
+interface BlockRow {
+  cartons: number | null;
+  sizeVals: Record<string, number>;
+  totalPcs: number | null;
+  pcsPerCarton: number | null;
+  fileFrom: number | null;
+  fileTo: number | null;
+}
+
+interface TotalsData {
+  cartons: number | null;
+  sizeVals: Record<string, number>;
+  totalPcs: number | null;
+  net: number | null;
+  gross: number | null;
+}
+
+interface ColourBlock {
+  colour: string;
+  rows: BlockRow[];
+  subtotal: TotalsData | null;
+}
+
+interface ParsedDetail {
+  blocks: ColourBlock[];
+  grand: TotalsData | null;
+  rowCount: number;
+}
+
+const SUBTOTAL_RE = /sub\.?\s*-?\s*total/i;
+const GRAND_RE = /grand\s*total|g\.?\s*total/i;
+
+function totalsFromRow(row: string[], lay: FactoryLayout): TotalsData {
+  const sizeVals: Record<string, number> = {};
+  for (const [size, col] of Object.entries(lay.sizeCols)) {
+    const v = numAt(row, col);
+    if (v != null) sizeVals[size] = v;
+  }
+  return {
+    cartons: numAt(row, lay.cartonQtyCol),
+    sizeVals,
+    totalPcs: numAt(row, lay.totalPcsCol),
+    net: numAt(row, lay.netTotalCol),
+    gross: numAt(row, lay.grossTotalCol),
+  };
+}
+
+function parseDetailRows(aoa: string[][], lay: FactoryLayout): ParsedDetail {
+  const blocks: ColourBlock[] = [];
+  let current: ColourBlock | null = null;
+  let currentColour = "";
+  let grand: TotalsData | null = null;
+  let rowCount = 0;
   let emptyRun = 0;
-  for (let r = layout.headerRow + 1; r < aoa.length; r++) {
+  for (let r = lay.headerRow + 1; r < aoa.length; r++) {
     const row = aoa[r] ?? [];
-    const joined = row.map((c) => (c ?? "").trim()).filter((c) => c !== "");
+    const cells = row.map((c) => (c ?? "").trim());
+    const joined = cells.filter((c) => c !== "");
     if (joined.length === 0) {
       emptyRun++;
-      if (rows.length > 0 && emptyRun >= 3) break;
+      if (rowCount > 0 && emptyRun >= 4) break;
       continue;
     }
     emptyRun = 0;
-    const isTotal = joined.some((c) => /^(grand\s+)?total\b/i.test(c));
-    if (isTotal) {
-      totalRow = row;
+    // Measurement-block rows carry dimension text; they are not detail rows.
+    if (cells.some((c) => DIM_RE.test(c))) continue;
+    if (cells.some((c) => SUBTOTAL_RE.test(c))) {
+      if (current) current.subtotal = totalsFromRow(row, lay);
+      current = null;
+      currentColour = "";
+      continue;
+    }
+    if (cells.some((c) => GRAND_RE.test(c) || /^total$/i.test(c))) {
+      grand = totalsFromRow(row, lay);
       break;
     }
-    const colour = cellAt(row, layout.colourCol);
-    let from = numAt(row, layout.fromCol);
-    let to = numAt(row, layout.toCol);
-    if (layout.rangeCol >= 0) {
-      const rangeText = cellAt(row, layout.rangeCol);
-      const m = rangeText.match(/(\d+)\s*[-–~]\s*(\d+)/);
-      if (m && m[1] && m[2]) {
-        from = Number(m[1]);
-        to = Number(m[2]);
-      } else if (from == null) {
-        const single = parseCellNum(rangeText);
-        if (single != null) {
-          from = single;
-          to = single;
-        }
-      }
-    }
-    let cartons = numAt(row, layout.cartonQtyCol);
-    if (cartons == null && from != null && to != null && to >= from) {
-      cartons = to - from + 1;
-    }
+    // Colour carry-down: the name is printed on the first row of a block
+    // only; blank cells below it belong to the same colour.
+    const colourCell = cellAt(row, lay.colourCol);
+    if (colourCell !== "") currentColour = colourCell;
     const sizeVals: Record<string, number> = {};
-    for (const [size, col] of Object.entries(layout.sizeCols)) {
+    for (const [size, col] of Object.entries(lay.sizeCols)) {
       const v = numAt(row, col);
       if (v != null) sizeVals[size] = v;
     }
-    const totalPcs = numAt(row, layout.totalPcsCol);
-    const pcsPerCarton = numAt(row, layout.pcsPerCartonCol);
+    let fileFrom = numAt(row, lay.fromCol);
+    let fileTo = numAt(row, lay.toCol);
+    if (lay.rangeCol >= 0) {
+      const rangeText = cellAt(row, lay.rangeCol);
+      const m = rangeText.match(/(\d+)\s*[-–~]\s*(\d+)/);
+      if (m && m[1] && m[2]) {
+        fileFrom = Number(m[1]);
+        fileTo = Number(m[2]);
+      } else if (fileFrom == null) {
+        const single = parseCellNum(rangeText);
+        if (single != null) {
+          fileFrom = single;
+          fileTo = single;
+        }
+      }
+    }
+    const cartons = numAt(row, lay.cartonQtyCol);
+    const totalPcs = numAt(row, lay.totalPcsCol);
     if (
-      colour === "" &&
-      from == null &&
       cartons == null &&
       totalPcs == null &&
       Object.keys(sizeVals).length === 0
     ) {
       continue;
     }
-    rows.push({
-      colour,
-      style: cellAt(row, layout.styleCol),
-      from,
-      to,
+    if (!current) {
+      current = { colour: currentColour, rows: [], subtotal: null };
+      blocks.push(current);
+    }
+    if (current.colour === "" && currentColour !== "") {
+      current.colour = currentColour;
+    }
+    current.rows.push({
       cartons,
       sizeVals,
       totalPcs,
-      pcsPerCarton,
-      dimText: cellAt(row, layout.dimCol),
-      l: numAt(row, layout.lCol),
-      w: numAt(row, layout.wCol),
-      h: numAt(row, layout.hCol),
+      pcsPerCarton: numAt(row, lay.pcsPerCartonCol),
+      fileFrom,
+      fileTo,
     });
+    rowCount++;
   }
-  return { rows, totalRow };
+  return { blocks, grand, rowCount };
+}
+
+// ---------------------------------------------------------------------------
+// Measurement block: dimension text rows below the totals
+// ---------------------------------------------------------------------------
+
+interface MeasurementScan {
+  rowCount: number;
+  calc: number;
+  statedTotal: number | null;
+}
+
+function scanMeasurements(aoa: string[][], lay: FactoryLayout): MeasurementScan {
+  let rowCount = 0;
+  let calc = 0;
+  let cbmColGuess = -1;
+  let firstRow = -1;
+  for (let r = lay.headerRow + 1; r < aoa.length; r++) {
+    const row = aoa[r] ?? [];
+    let dim: { l: number; w: number; h: number; col: number; cm: boolean } | null =
+      null;
+    for (let c = 0; c < row.length; c++) {
+      const t = (row[c] ?? "").trim();
+      const m = t.match(DIM_RE);
+      if (m && m[1] && m[2] && m[3]) {
+        const vals: [number, number, number] = [
+          Number(m[1]),
+          Number(m[2]),
+          Number(m[3]),
+        ];
+        dim = {
+          l: vals[0],
+          w: vals[1],
+          h: vals[2],
+          col: c,
+          cm: /cm/i.test(t) || vals.some((v) => v > 5),
+        };
+        break;
+      }
+    }
+    if (!dim) continue;
+    let cartons = numAt(row, lay.cartonQtyCol);
+    let cartonsCol = lay.cartonQtyCol;
+    if (cartons == null) {
+      for (let c = dim.col + 1; c < row.length; c++) {
+        const v = numAt(row, c);
+        if (v != null) {
+          cartons = v;
+          cartonsCol = c;
+          break;
+        }
+      }
+    }
+    if (cartons == null || cartons <= 0) continue;
+    if (firstRow < 0) firstRow = r;
+    // The CBM-per-size column, when present, is the next numeric cell
+    // after the cartons cell; remember it to read the block's total row.
+    for (let c = cartonsCol + 1; c < row.length; c++) {
+      if (numAt(row, c) != null) {
+        cbmColGuess = c;
+        break;
+      }
+    }
+    const f = dim.cm ? 0.01 : 1;
+    calc += dim.l * f * (dim.w * f) * (dim.h * f) * cartons;
+    rowCount++;
+  }
+  let statedTotal: number | null = null;
+  if (firstRow >= 0) {
+    for (let r = firstRow + 1; r < aoa.length; r++) {
+      const row = aoa[r] ?? [];
+      const cells = row.map((c) => (c ?? "").trim());
+      if (!cells.some((c) => /total/i.test(c))) continue;
+      if (cells.some((c) => DIM_RE.test(c))) continue;
+      if (cbmColGuess >= 0) statedTotal = numAt(row, cbmColGuess);
+      if (statedTotal == null && lay.cbmCol >= 0) {
+        statedTotal = numAt(row, lay.cbmCol);
+      }
+      if (statedTotal != null) break;
+    }
+  }
+  return { rowCount, calc, statedTotal };
+}
+
+// ---------------------------------------------------------------------------
+// Invoice helpers
+// ---------------------------------------------------------------------------
+
+const INVOICE_NO_RE =
+  /[A-Za-z]{2,}(?:\/[A-Za-z]+)+-\d{4}\/\d+|[A-Za-z]{2,}\/\d{4}\/\d+/;
+
+function findInvoiceNumber(aoa: string[][]): string | null {
+  const v = labelValue(aoa, /invoice\s*(no|num|number|#)/i);
+  if (v.found && v.value != null && !v.isError) return v.value.trim();
+  for (const row of aoa) {
+    for (const cell of row) {
+      const m = (cell ?? "").match(INVOICE_NO_RE);
+      if (m) return m[0];
+    }
+  }
+  return null;
+}
+
+function invoiceFromFileName(name: string): string | null {
+  const m = name.match(INVOICE_NO_RE);
+  if (m) return m[0];
+  const dashed = name.match(/([A-Za-z]{2,})-EXP-(\d{4})-(\d+)/i);
+  if (dashed && dashed[1] && dashed[2] && dashed[3]) {
+    return `${dashed[1].toUpperCase()}/EXP-${dashed[2]}/${dashed[3]}`;
+  }
+  return null;
+}
+
+function sameInvoice(a: string, b: string): boolean {
+  const norm = (s: string) => s.replace(/\s+/g, "").toUpperCase();
+  return norm(a) === norm(b);
+}
+
+// Sheets that never hold packing-list detail rows.
+function isNonPackingSheet(name: string): boolean {
+  const n = name.trim().toLowerCase();
+  if (/bill of entry/.test(n)) return true;
+  if (/certificate/.test(n)) return true;
+  if (/^b\.?\s*l\.?\b/.test(n)) return true; // B. L. / B. L. (2)
+  if (/^c\.?\s*o\.?$/.test(n)) return true; // C .O.
+  if (/invoice/.test(n)) return true;
+  if (/summary/.test(n)) return true;
+  return false;
+}
+
+function sheetHasTitle(aoa: string[][], title: string): boolean {
+  const maxRow = Math.min(aoa.length, 40);
+  for (let r = 0; r < maxRow; r++) {
+    for (const cell of aoa[r] ?? []) {
+      if ((cell ?? "").toUpperCase().includes(title)) return true;
+    }
+  }
+  return false;
 }
 
 const HEADER_FIELDS: { key: string; label: string; re: RegExp }[] = [
@@ -332,6 +634,10 @@ export interface DetailCheckInput {
   finalCartons: number | null;
   finalShipQty: number | null;
   finalCbm: number | null;
+  // The invoice number typed in the order details, used as the reference
+  // for the invoice-sheet comparison when the file's own header invoice
+  // value is missing or shows an error.
+  invoiceNo?: string | null;
 }
 
 export async function readDetailFile(
@@ -350,13 +656,30 @@ export async function readDetailFile(
       raw: false,
       defval: "",
     }) as unknown[][];
-    sheets.set(name, aoa.map((r) => r.map((c) => String(c ?? ""))));
+    const grid = aoa.map((r) => r.map((c) => String(c ?? "")));
+    // sheet_to_json silently drops spreadsheet error cells (#REF! and
+    // friends), which would make broken header/total cells look blank.
+    // Put them back from the worksheet's error cells so the document
+    // scan can see and report them.
+    for (const addr of Object.keys(sheet)) {
+      if (addr.startsWith("!")) continue;
+      const cell = (sheet as Record<string, unknown>)[addr] as
+        | { t?: string; w?: string }
+        | undefined;
+      if (!cell || cell.t !== "e") continue;
+      const { r, c } = XLSX.utils.decode_cell(addr);
+      while (grid.length <= r) grid.push([]);
+      const row = grid[r] ?? (grid[r] = []);
+      row[c] = cell.w ?? "#REF!";
+    }
+    sheets.set(name, grid);
   }
 
   const notRecognised: DetailResult = {
     recognised: false,
     lines: [],
     docErrors: [],
+    docCheckNote: null,
     warnings: [],
     figures: {
       shipQty: null,
@@ -372,23 +695,29 @@ export async function readDetailFile(
     correctionParagraph: null,
   };
 
-  // Pick the packing-list sheet: a saved layout's sheet first, then a sheet
-  // whose name mentions packing, then the first sheet where a detail table
-  // header can be found.
+  // Pick the packing-list sheet: the one titled "FINAL PACKING LIST"
+  // first, then a saved layout's sheet, then a sheet named for packing,
+  // then any sheet that is not a bill-of-lading / certificate / invoice /
+  // summary sheet and holds a recognisable detail table.
   let packingName: string | null = null;
   let layout: FactoryLayout | null = null;
   const trySheet = (name: string, forced: FactoryLayout | null): boolean => {
     const aoa = sheets.get(name);
     if (!aoa) return false;
-    const lay = forced ?? detectLayout(aoa, name);
+    const lay = forced ? normalizeLayout(forced) : detectLayout(aoa, name);
     if (!lay) return false;
-    const { rows } = parseDetailRows(aoa, lay);
-    if (rows.length === 0) return false;
+    if (parseDetailRows(aoa, lay).rowCount === 0) return false;
     packingName = name;
     layout = lay;
     return true;
   };
-  if (savedLayout && sheets.has(savedLayout.sheetName)) {
+  for (const name of wb.SheetNames) {
+    const aoa = sheets.get(name);
+    if (aoa && sheetHasTitle(aoa, "FINAL PACKING LIST") && trySheet(name, null)) {
+      break;
+    }
+  }
+  if (!packingName && savedLayout && sheets.has(savedLayout.sheetName)) {
     trySheet(savedLayout.sheetName, savedLayout);
   }
   if (!packingName) {
@@ -397,66 +726,128 @@ export async function readDetailFile(
   }
   if (!packingName) {
     for (const name of wb.SheetNames) {
+      if (isNonPackingSheet(name)) continue;
+      if (trySheet(name, null)) break;
+    }
+  }
+  if (!packingName) {
+    for (const name of wb.SheetNames) {
       if (trySheet(name, null)) break;
     }
   }
   if (!packingName || !layout) return notRecognised;
 
+  const lay: FactoryLayout = normalizeLayout(layout);
   const aoa = sheets.get(packingName) ?? [];
-  const { rows, totalRow } = parseDetailRows(aoa, layout);
-  if (rows.length === 0) return notRecognised;
-  const lay: FactoryLayout = layout;
+  const parsed = parseDetailRows(aoa, lay);
+  if (parsed.rowCount === 0) return notRecognised;
+  const { blocks, grand } = parsed;
+  const allRows = blocks.flatMap((b) => b.rows);
+  const blockName = (b: ColourBlock): string => b.colour || "All rows";
 
   const lines: DetailLine[] = [];
   const docErrors: string[] = [];
 
   // ----- sums ---------------------------------------------------------------
   let detailCartons = 0;
-  let cartonsKnown = true;
-  for (const r of rows) {
+  let cartonsKnown = allRows.length > 0;
+  for (const r of allRows) {
     if (r.cartons == null) cartonsKnown = false;
     else detailCartons += r.cartons;
   }
 
-  // Work out how pieces are counted: a total-pieces column wins; otherwise
-  // calibrate the size columns against it, or use pieces-per-carton.
-  let sumTotalPcs = 0;
-  let allHaveTotal = rows.every((r) => r.totalPcs != null);
-  for (const r of rows) sumTotalPcs += r.totalPcs ?? 0;
-  let sizeMode: "perCarton" | "rowTotal" | null = null;
-  if (allHaveTotal && Object.keys(lay.sizeCols).length > 0) {
-    let perCartonSum = 0;
-    let rowTotalSum = 0;
-    for (const r of rows) {
-      const s = Object.values(r.sizeVals).reduce((a, b) => a + b, 0);
-      rowTotalSum += s;
-      perCartonSum += s * (r.cartons ?? 0);
+  // Work out how pieces are counted. In the Ahsan layout the size columns
+  // hold pieces-per-carton, so a row's pieces are the size value × CTN
+  // QTY; in other layouts the size columns already hold row totals. The
+  // file's own SUB.TOTAL / G.TOTAL size figures (or its TOTAL column
+  // values, when the file stored them) decide which reading is right —
+  // pieces are computed from base values, never read from the formula
+  // TOTAL column.
+  const statedSizes: Record<string, number> = {};
+  if (grand && Object.keys(grand.sizeVals).length > 0) {
+    Object.assign(statedSizes, grand.sizeVals);
+  } else {
+    for (const b of blocks) {
+      if (!b.subtotal) continue;
+      for (const [s, v] of Object.entries(b.subtotal.sizeVals)) {
+        statedSizes[s] = (statedSizes[s] ?? 0) + v;
+      }
     }
-    if (Math.abs(perCartonSum - sumTotalPcs) <= 0.5) sizeMode = "perCarton";
-    else if (Math.abs(rowTotalSum - sumTotalPcs) <= 0.5) sizeMode = "rowTotal";
   }
+  const sumSizes = (mode: "perCarton" | "rowTotal"): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const r of allRows) {
+      for (const [s, v] of Object.entries(r.sizeVals)) {
+        out[s] =
+          (out[s] ?? 0) + (mode === "perCarton" ? v * (r.cartons ?? 0) : v);
+      }
+    }
+    return out;
+  };
+  let sizeMode: "perCarton" | "rowTotal" | null = null;
+  if (Object.keys(lay.sizeCols).length > 0) {
+    if (Object.keys(statedSizes).length > 0) {
+      const score = (mode: "perCarton" | "rowTotal"): number => {
+        const sums = sumSizes(mode);
+        let n = 0;
+        for (const [s, v] of Object.entries(statedSizes)) {
+          if (Math.abs((sums[s] ?? 0) - v) <= 0.5) n++;
+        }
+        return n;
+      };
+      const pc = score("perCarton");
+      const rt = score("rowTotal");
+      if (pc > 0 || rt > 0) sizeMode = pc >= rt ? "perCarton" : "rowTotal";
+    }
+    if (!sizeMode) {
+      const withP = allRows.filter((r) => r.totalPcs != null);
+      if (withP.length > 0) {
+        const sizeSum = (r: BlockRow): number =>
+          Object.values(r.sizeVals).reduce((x, y) => x + y, 0);
+        const pcSum = withP.reduce((a, r) => a + sizeSum(r) * (r.cartons ?? 0), 0);
+        const rtSum = withP.reduce((a, r) => a + sizeSum(r), 0);
+        const pSum = withP.reduce((a, r) => a + (r.totalPcs ?? 0), 0);
+        if (Math.abs(pcSum - pSum) <= 0.5) sizeMode = "perCarton";
+        else if (Math.abs(rtSum - pSum) <= 0.5) sizeMode = "rowTotal";
+      }
+    }
+    if (
+      !sizeMode &&
+      allRows.every((r) => Object.keys(r.sizeVals).length <= 1)
+    ) {
+      // One size line per row: the single size value is pieces-per-carton.
+      sizeMode = "perCarton";
+    }
+  }
+  const rowPieces = (r: BlockRow): number | null => {
+    const s = Object.values(r.sizeVals).reduce((x, y) => x + y, 0);
+    if (sizeMode === "perCarton") return r.cartons == null ? null : s * r.cartons;
+    if (sizeMode === "rowTotal") return s;
+    if (r.totalPcs != null) return r.totalPcs;
+    if (r.pcsPerCarton != null && r.cartons != null) {
+      return r.pcsPerCarton * r.cartons;
+    }
+    return null;
+  };
   let detailPieces: number | null = null;
-  if (allHaveTotal) {
-    detailPieces = sumTotalPcs;
-  } else if (rows.every((r) => r.pcsPerCarton != null && r.cartons != null)) {
-    detailPieces = rows.reduce(
-      (a, r) => a + (r.pcsPerCarton ?? 0) * (r.cartons ?? 0),
-      0,
-    );
-    sizeMode = "perCarton";
-  } else if (sizeMode === "perCarton") {
-    detailPieces = rows.reduce(
-      (a, r) =>
-        a +
-        Object.values(r.sizeVals).reduce((x, y) => x + y, 0) * (r.cartons ?? 0),
-      0,
-    );
+  {
+    let sum = 0;
+    let complete = allRows.length > 0;
+    for (const r of allRows) {
+      const p = rowPieces(r);
+      if (p == null) complete = false;
+      else sum += p;
+    }
+    if (complete) detailPieces = sum;
   }
 
-  // Stated totals: the file's own total row first, then label pairs.
-  let statedCartons = totalRow ? numAt(totalRow, lay.cartonQtyCol) : null;
-  let statedPieces = totalRow ? numAt(totalRow, lay.totalPcsCol) : null;
-  let statedCbm = totalRow ? numAt(totalRow, lay.cbmCol) : null;
+  // Stated totals: the file's G.TOTAL row first, then header / label pairs.
+  let statedCartons = grand?.cartons ?? null;
+  let statedPieces = grand?.totalPcs ?? null;
+  if (statedPieces == null) {
+    const s = scanHeaderField(aoa, /ship\s*(qty|quantity)/i, lay.headerRow);
+    if (s.value != null) statedPieces = parseCellNum(s.value);
+  }
   if (statedCartons == null) {
     const v = labelValue(aoa, /total\s*cartons?/i);
     if (v.value != null) statedCartons = parseCellNum(v.value);
@@ -465,124 +856,198 @@ export async function readDetailFile(
     const v = labelValue(aoa, /total\s*(pcs|pieces|qty|quantity)/i);
     if (v.value != null) statedPieces = parseCellNum(v.value);
   }
-  if (statedCbm == null) {
+  let statedCbm: number | null = null;
+  {
     const v = labelValue(aoa, /total\s*cbm/i);
     if (v.value != null) statedCbm = parseCellNum(v.value);
   }
 
-  const totalsParts: string[] = [];
-  let totalsOk = true;
-  if (cartonsKnown) {
-    totalsParts.push(`${fmtVal(detailCartons, 0)} cartons`);
-    if (statedCartons != null && statedCartons !== detailCartons) {
+  // SUB.TOTAL cross-checks per colour block.
+  const totalsProblems: string[] = [];
+  for (const b of blocks) {
+    if (!b.subtotal) continue;
+    if (
+      b.subtotal.cartons != null &&
+      b.rows.every((r) => r.cartons != null)
+    ) {
+      const bCartons = b.rows.reduce((a, r) => a + (r.cartons ?? 0), 0);
+      if (bCartons !== b.subtotal.cartons) {
+        totalsProblems.push(
+          `Colour ${blockName(b)}: detail rows add up to ${fmtVal(bCartons, 0)} cartons but its SUB.TOTAL says ${fmtVal(b.subtotal.cartons, 0)} cartons (difference ${fmtDiff(bCartons - b.subtotal.cartons, 0)}).`,
+        );
+      }
+    }
+    if (b.subtotal.totalPcs != null) {
+      let bPieces = 0;
+      let complete = true;
+      for (const r of b.rows) {
+        const p = rowPieces(r);
+        if (p == null) complete = false;
+        else bPieces += p;
+      }
+      if (complete && bPieces !== b.subtotal.totalPcs) {
+        totalsProblems.push(
+          `Colour ${blockName(b)}: detail rows add up to ${fmtVal(bPieces, 0)} pcs but its SUB.TOTAL says ${fmtVal(b.subtotal.totalPcs, 0)} pcs (difference ${fmtDiff(bPieces - b.subtotal.totalPcs, 0)}).`,
+        );
+      }
+    }
+  }
+
+  const baseParts: string[] = [];
+  if (cartonsKnown) baseParts.push(`${fmtVal(detailCartons, 0)} cartons`);
+  if (detailPieces != null) baseParts.push(`${fmtVal(detailPieces, 0)} pcs`);
+  const compareParts: string[] = [];
+  let totalsOk = totalsProblems.length === 0;
+  if (grand) {
+    const diffs: string[] = [];
+    if (cartonsKnown && grand.cartons != null && grand.cartons !== detailCartons) {
+      diffs.push(
+        `${fmtVal(grand.cartons, 0)} cartons (difference ${fmtDiff(detailCartons - grand.cartons, 0)})`,
+      );
+    }
+    if (
+      detailPieces != null &&
+      grand.totalPcs != null &&
+      grand.totalPcs !== detailPieces
+    ) {
+      diffs.push(
+        `${fmtVal(grand.totalPcs, 0)} pcs (difference ${fmtDiff(detailPieces - grand.totalPcs, 0)})`,
+      );
+    }
+    if (diffs.length > 0) {
       totalsOk = false;
-      totalsParts.push(
+      compareParts.push(`G.TOTAL says ${diffs.join(" / ")}`);
+    }
+  } else {
+    if (statedCartons != null && cartonsKnown && statedCartons !== detailCartons) {
+      totalsOk = false;
+      compareParts.push(
         `the file's stated total is ${fmtVal(statedCartons, 0)} cartons (difference ${fmtDiff(detailCartons - statedCartons, 0)})`,
       );
     }
-    if (current.finalCartons != null && current.finalCartons !== detailCartons) {
+    if (statedPieces != null && detailPieces != null && statedPieces !== detailPieces) {
       totalsOk = false;
-      totalsParts.push(
-        `the Final figures show ${fmtVal(current.finalCartons, 0)} cartons (difference ${fmtDiff(detailCartons - current.finalCartons, 0)})`,
-      );
-    }
-  }
-  if (detailPieces != null) {
-    totalsParts.push(`${fmtVal(detailPieces, 0)} pcs`);
-    if (statedPieces != null && statedPieces !== detailPieces) {
-      totalsOk = false;
-      totalsParts.push(
+      compareParts.push(
         `the file's stated total is ${fmtVal(statedPieces, 0)} pcs (difference ${fmtDiff(detailPieces - statedPieces, 0)})`,
       );
     }
-    if (current.finalShipQty != null && current.finalShipQty !== detailPieces) {
-      totalsOk = false;
-      totalsParts.push(
-        `the Final figures show ${fmtVal(current.finalShipQty, 0)} pcs (difference ${fmtDiff(detailPieces - current.finalShipQty, 0)})`,
-      );
-    }
+  }
+  if (current.finalCartons != null && cartonsKnown && current.finalCartons !== detailCartons) {
+    totalsOk = false;
+    compareParts.push(
+      `the Final figures show ${fmtVal(current.finalCartons, 0)} cartons (difference ${fmtDiff(detailCartons - current.finalCartons, 0)})`,
+    );
+  }
+  if (current.finalShipQty != null && detailPieces != null && current.finalShipQty !== detailPieces) {
+    totalsOk = false;
+    compareParts.push(
+      `the Final figures show ${fmtVal(current.finalShipQty, 0)} pcs (difference ${fmtDiff(detailPieces - current.finalShipQty, 0)})`,
+    );
   }
   lines.push({
     label: "Detail row totals",
-    ok: totalsOk && (cartonsKnown || detailPieces != null),
+    ok: totalsOk && baseParts.length > 0,
     text:
-      totalsParts.length > 0
-        ? `Detail rows add up to ${totalsParts.join("; ")}${totalsOk ? " — all totals match." : "."}`
-        : "The detail rows could not be added up — carton counts are missing.",
+      baseParts.length === 0
+        ? "The detail rows could not be added up — carton counts are missing on some rows."
+        : compareParts.length === 0 && totalsProblems.length === 0
+          ? `Detail rows: ${baseParts.join(" / ")} — matches ${grand ? "G.TOTAL" : "all stated totals"}.`
+          : `Detail rows: ${baseParts.join(" / ")}${compareParts.length > 0 ? ` — ${compareParts.join("; ")}.` : "."}${totalsProblems.length > 0 ? ` ${totalsProblems.join(" ")}` : ""}`,
   });
 
   // ----- carton ranges --------------------------------------------------------
-  // Carton numbers normally run continuously across the whole shipment,
-  // each colour taking the next block. If two or more colours each start
-  // their own numbering at carton 1, the file numbers per colour instead
-  // and each colour is checked on its own.
-  interface TaggedRange {
-    colour: string;
-    from: number;
-    to: number;
-  }
-  const allRanges: TaggedRange[] = [];
-  const groups = new Map<string, { colour: string; ranges: TaggedRange[] }>();
-  for (const r of rows) {
-    if (r.from == null || r.to == null) continue;
-    const tagged: TaggedRange = {
-      colour: r.colour || "(no colour)",
-      from: r.from,
-      to: r.to,
-    };
-    allRanges.push(tagged);
-    const key = `${r.colour}|${r.style}`;
-    const g = groups.get(key) ?? { colour: tagged.colour, ranges: [] };
-    g.ranges.push(tagged);
-    groups.set(key, g);
-  }
-  const startsAtOne = new Set(
-    allRanges.filter((r) => r.from === 1).map((r) => r.colour),
-  );
-  const perColourNumbering = startsAtOne.size > 1;
+  // Carton numbering restarts at 1 for each colour in this layout, so the
+  // expected range of every row is computed cumulatively from CTN QTY
+  // inside its colour block. When the file stores real CTN NO values they
+  // are checked against that expectation; formula cells (no stored value)
+  // are never treated as missing.
   const rangeProblems: string[] = [];
-  const checkSequence = (seq: TaggedRange[]) => {
-    const sorted = [...seq].sort((a, b) => a.from - b.from);
-    for (let i = 0; i < sorted.length; i++) {
-      const cur = sorted[i];
-      if (!cur) continue;
-      if (cur.to < cur.from) {
-        rangeProblems.push(
-          `Colour ${cur.colour}: carton range ${cur.from}–${cur.to} is backwards (ends before it starts).`,
-        );
+  const spans: string[] = [];
+  for (const b of blocks) {
+    const name = blockName(b);
+    const rows = b.rows.filter((r) => r.cartons != null && r.cartons > 0);
+    if (rows.length === 0) continue;
+    const allFileVals = rows.every((r) => r.fileFrom != null && r.fileTo != null);
+    if (allFileVals) {
+      let prevTo: number | null = null;
+      let spanFrom: number | null = null;
+      let spanTo: number | null = null;
+      for (const r of rows) {
+        const from = r.fileFrom as number;
+        const to = r.fileTo as number;
+        if (spanFrom == null) spanFrom = from;
+        spanTo = to;
+        if (to < from) {
+          rangeProblems.push(
+            `Colour ${name}: carton range ${from}–${to} is backwards (ends before it starts).`,
+          );
+        }
+        if (r.cartons != null && to - from + 1 !== r.cartons) {
+          rangeProblems.push(
+            `Colour ${name}: carton range ${from}–${to} covers ${to - from + 1} cartons but CTN QTY says ${fmtVal(r.cartons, 0)}.`,
+          );
+        }
+        if (prevTo != null) {
+          if (from > prevTo + 1) {
+            rangeProblems.push(
+              from === prevTo + 2
+                ? `Colour ${name}: carton number ${prevTo + 1} is missing (gap after carton ${prevTo}).`
+                : `Colour ${name}: carton numbers ${prevTo + 1}–${from - 1} are missing (gap after carton ${prevTo}).`,
+            );
+          } else if (from <= prevTo) {
+            rangeProblems.push(
+              `Colour ${name}: carton number ${from} is used more than once — range ${from}–${to} overlaps the range ending at carton ${prevTo}.`,
+            );
+          }
+        }
+        prevTo = to;
       }
-      const next = sorted[i + 1];
-      if (!next) continue;
-      if (next.from === cur.from && next.to === cur.to) {
-        rangeProblems.push(
-          `Colour ${next.colour}: carton range ${cur.from}–${cur.to} appears more than once (duplicate).`,
-        );
-      } else if (next.from <= cur.to) {
-        rangeProblems.push(
-          `Colour ${next.colour}: carton numbers overlap — range ${next.from}–${next.to} starts before range ${cur.from}–${cur.to} (colour ${cur.colour}) ends.`,
-        );
-      } else if (next.from > cur.to + 1) {
-        const missingFrom = cur.to + 1;
-        const missingTo = next.from - 1;
-        rangeProblems.push(
-          missingFrom === missingTo
-            ? `Colour ${next.colour}: carton number ${missingFrom} is missing (gap after carton ${cur.to}, colour ${cur.colour}).`
-            : `Colour ${next.colour}: carton numbers ${missingFrom}–${missingTo} are missing (gap after carton ${cur.to}, colour ${cur.colour}).`,
-        );
+      if (spanFrom != null && spanTo != null) {
+        spans.push(`${name} ${fmtVal(spanFrom, 0)}–${fmtVal(spanTo, 0)}`);
+      }
+    } else {
+      let next = 1;
+      let spanFrom: number | null = null;
+      let spanTo: number | null = null;
+      for (const r of rows) {
+        const from = next;
+        const to = next + (r.cartons as number) - 1;
+        if (spanFrom == null) spanFrom = from;
+        spanTo = to;
+        if (r.fileFrom != null && r.fileFrom !== from) {
+          if (r.fileFrom > from) {
+            rangeProblems.push(
+              r.fileFrom === from + 1
+                ? `Colour ${name}: carton number ${from} is missing — a row starts at carton ${r.fileFrom} but the rows before it end at carton ${from - 1}.`
+                : `Colour ${name}: carton numbers ${from}–${r.fileFrom - 1} are missing — a row starts at carton ${r.fileFrom} but the rows before it end at carton ${from - 1}.`,
+            );
+          } else {
+            rangeProblems.push(
+              `Colour ${name}: carton number ${r.fileFrom} is used more than once — a row starts at carton ${r.fileFrom} but the rows before it already reach carton ${from - 1}.`,
+            );
+          }
+        } else if (
+          r.fileFrom != null &&
+          r.fileTo != null &&
+          r.fileTo !== to
+        ) {
+          rangeProblems.push(
+            `Colour ${name}: a row's carton range ends at carton ${r.fileTo} but CTN QTY puts the end at carton ${to}.`,
+          );
+        }
+        next = to + 1;
+      }
+      if (spanFrom != null && spanTo != null) {
+        spans.push(`${name} ${fmtVal(spanFrom, 0)}–${fmtVal(spanTo, 0)}`);
       }
     }
-  };
-  if (perColourNumbering) {
-    for (const g of groups.values()) checkSequence(g.ranges);
-  } else {
-    checkSequence(allRanges);
   }
   lines.push({
     label: "Carton number ranges",
     ok: rangeProblems.length === 0,
     text:
       rangeProblems.length === 0
-        ? `Carton numbers are continuous — no gaps, overlaps or duplicates (${groups.size} colour/style group${groups.size === 1 ? "" : "s"} checked).`
+        ? `Carton ranges continuous (${spans.join(", ")}).`
         : rangeProblems.slice(0, 8).join(" ") +
           (rangeProblems.length > 8
             ? ` …and ${rangeProblems.length - 8} more range problem(s).`
@@ -591,30 +1056,17 @@ export async function readDetailFile(
 
   // ----- size totals ----------------------------------------------------------
   const sizeNames = Object.keys(lay.sizeCols);
-  if (sizeNames.length > 0 && sizeMode != null) {
-    const detailSizes: Record<string, number> = {};
-    for (const r of rows) {
-      for (const [size, v] of Object.entries(r.sizeVals)) {
-        detailSizes[size] =
-          (detailSizes[size] ?? 0) + (sizeMode === "perCarton" ? v * (r.cartons ?? 0) : v);
-      }
-    }
-    const statedSizes: Record<string, number> = {};
-    if (totalRow) {
-      for (const size of sizeNames) {
-        const col = lay.sizeCols[size];
-        const v = col != null ? numAt(totalRow, col) : null;
-        if (v != null) statedSizes[size] = v;
-      }
-    }
-    if (Object.keys(statedSizes).length > 0) {
+  if (sizeNames.length > 0) {
+    if (sizeMode != null && Object.keys(statedSizes).length > 0) {
+      const detailSizes = sumSizes(sizeMode);
       const diffs: string[] = [];
       for (const size of sizeNames) {
-        const d = detailSizes[size];
         const s = statedSizes[size];
-        if (d != null && s != null && d !== s) {
+        if (s == null) continue;
+        const d = detailSizes[size] ?? 0;
+        if (d !== s) {
           diffs.push(
-            `size ${size}: detail rows add up to ${fmtVal(d, 0)} pcs but the file's size summary says ${fmtVal(s, 0)} pcs (difference ${fmtDiff(d - s, 0)})`,
+            `size ${size}: detail rows add up to ${fmtVal(d, 0)} pcs but ${grand ? "G.TOTAL" : "the SUB.TOTAL rows"} say ${fmtVal(s, 0)} pcs (difference ${fmtDiff(d - s, 0)})`,
           );
         }
       }
@@ -623,133 +1075,152 @@ export async function readDetailFile(
         ok: diffs.length === 0,
         text:
           diffs.length === 0
-            ? "Every size total from the detail rows matches the file's size summary."
+            ? `Size totals match — every size agrees with ${grand ? "G.TOTAL" : "the SUB.TOTAL rows"}.`
             : `Size totals differ — ${diffs.join("; ")}.`,
+      });
+    } else if (sizeMode != null) {
+      lines.push({
+        label: "Size totals",
+        ok: false,
+        text: "No SUB.TOTAL or G.TOTAL size totals were found in the file — size totals could not be checked.",
       });
     } else {
       lines.push({
         label: "Size totals",
         ok: false,
-        text: "No size summary totals were found in the file — size totals could not be checked.",
+        text: "The size columns could not be matched to the row totals — size totals could not be checked.",
       });
     }
-  } else if (sizeNames.length > 0) {
-    lines.push({
-      label: "Size totals",
-      ok: false,
-      text: "The size columns could not be matched to the row totals — size totals could not be checked.",
-    });
   }
 
   // ----- CBM recompute ---------------------------------------------------------
-  let cbmCalc = 0;
-  let cbmRows = 0;
-  for (const r of rows) {
-    let l = r.l;
-    let w = r.w;
-    let h = r.h;
-    if (l == null || w == null || h == null) {
-      const m = r.dimText.match(
-        /(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/i,
-      );
-      if (m && m[1] && m[2] && m[3]) {
-        l = Number(m[1]);
-        w = Number(m[2]);
-        h = Number(m[3]);
-      }
+  const meas = scanMeasurements(aoa, lay);
+  if (meas.rowCount > 0) {
+    const calcRounded = Math.round(meas.calc * 100) / 100;
+    const cbmRef = meas.statedTotal ?? statedCbm ?? current.finalCbm;
+    if (cbmRef != null) {
+      const diff = Math.round((calcRounded - cbmRef) * 100) / 100;
+      const ok = Math.abs(diff) <= 0.02;
+      lines.push({
+        label: "CBM from carton measurements",
+        ok,
+        text: ok
+          ? `CBM recomputed ${fmtVal(calcRounded, 2)} — matches the stated ${fmtVal(cbmRef, 2)}.`
+          : `CBM recomputed from carton measurements is ${fmtVal(calcRounded, 2)} m³ but the stated CBM is ${fmtVal(cbmRef, 2)} m³ (difference ${fmtDiff(diff, 2)} m³).`,
+      });
+    } else {
+      lines.push({
+        label: "CBM from carton measurements",
+        ok: true,
+        text: `CBM recomputed from carton measurements is ${fmtVal(calcRounded, 2)} m³ — the file does not state a CBM to compare it with.`,
+      });
     }
-    if (l != null && w != null && h != null && r.cartons != null) {
-      cbmCalc += ((l * w * h) / 1_000_000) * r.cartons;
-      cbmRows++;
-    }
-  }
-  const cbmReference = statedCbm ?? current.finalCbm;
-  if (cbmRows > 0 && cbmReference != null) {
-    const diff = Math.round((cbmCalc - cbmReference) * 100) / 100;
-    const tol = Math.max(0.05, Math.abs(cbmReference) * 0.005);
-    lines.push({
-      label: "CBM from carton measurements",
-      ok: Math.abs(diff) <= tol,
-      text:
-        Math.abs(diff) <= tol
-          ? `CBM worked out from carton measurements (L×W×H × cartons) is ${fmtVal(Math.round(cbmCalc * 100) / 100, 2)} m³ — the file states ${fmtVal(cbmReference, 2)} m³, so they match within rounding.`
-          : `CBM worked out from carton measurements (L×W×H × cartons) is ${fmtVal(Math.round(cbmCalc * 100) / 100, 2)} m³ but the file states ${fmtVal(cbmReference, 2)} m³ (difference ${fmtDiff(diff, 2)} m³).`,
-    });
-  } else if (cbmRows > 0) {
-    lines.push({
-      label: "CBM from carton measurements",
-      ok: true,
-      text: `CBM worked out from carton measurements (L×W×H × cartons) is ${fmtVal(Math.round(cbmCalc * 100) / 100, 2)} m³ — the file does not state a CBM to compare it with.`,
-    });
   } else {
     lines.push({
       label: "CBM from carton measurements",
       ok: false,
-      text: "No carton measurements (L×W×H) were found in the detail rows — CBM could not be recomputed.",
+      text: "No carton measurements found in the file — CBM could not be recomputed.",
     });
   }
 
   // ----- document-error scan ---------------------------------------------------
+  // Every part of the scan inspects real cells. A part that cannot run
+  // (a header label not found, an invoice number with nothing to compare
+  // it against) is recorded in docCheckNote, so the result can say
+  // "Document check incomplete" instead of wrongly claiming clean.
+  const incomplete: string[] = [];
   const headerValues: Record<string, string | null> = {};
   for (const f of HEADER_FIELDS) {
-    const v = labelValue(aoa, f.re);
-    if (!v.found) continue;
-    if (v.isError && v.value != null) {
-      docErrors.push(`${f.label} shows ${v.value.toUpperCase()} in the file header.`);
+    const s = scanHeaderField(aoa, f.re, lay.headerRow);
+    if (!s.found) {
+      incomplete.push(`the ${f.label} field was not found in the header`);
+      continue;
+    }
+    if (s.problem) {
+      docErrors.push(`${f.label} shows ${s.problem} in the file header.`);
       headerValues[f.key] = null;
-    } else if (v.value == null || v.value.trim() === "") {
+    } else if (s.value == null) {
       docErrors.push(`${f.label} is blank in the file header.`);
       headerValues[f.key] = null;
     } else {
-      headerValues[f.key] = v.value.trim();
+      headerValues[f.key] = s.value;
     }
   }
-  // Error cells in the header area that no labelled field explains.
-  let headerErrorSeen = false;
-  for (let r = 0; r < Math.min(aoa.length, lay.headerRow); r++) {
-    for (const cell of aoa[r] ?? []) {
-      const code = errorCode(cell ?? "");
-      if (code) headerErrorSeen = true;
-    }
-  }
-  if (headerErrorSeen && !docErrors.some((e) => e.includes("header"))) {
-    docErrors.push("The file header shows an error value (#REF!).");
-  }
-  // SUMMARY / total error cells.
+  // SUMMARY sheet error cells.
   for (const [name, sAoa] of sheets) {
-    const isSummarySheet = /summary/i.test(name);
-    let summaryErr: string | null = null;
-    let totalErr: string | null = null;
+    if (!/summary/i.test(name)) continue;
+    let code: string | null = null;
     for (const row of sAoa) {
-      const rowText = row.join(" ").toLowerCase();
       for (const cell of row) {
-        const code = errorCode(cell ?? "");
-        if (!code) continue;
-        if (isSummarySheet) summaryErr = code;
-        else if (name === packingName && rowText.includes("total")) totalErr = code;
+        const cd = errorCode(cell ?? "");
+        if (cd) {
+          code = cd;
+          break;
+        }
+      }
+      if (code) break;
+    }
+    if (code) {
+      docErrors.push(`The SUMMARY sheet shows ${code} in its totals.`);
+    }
+  }
+  // Error cells in the packing list's own SUB.TOTAL / G.TOTAL rows.
+  {
+    let code: string | null = null;
+    for (let r = lay.headerRow + 1; r < aoa.length && !code; r++) {
+      const row = aoa[r] ?? [];
+      const cells = row.map((c) => (c ?? "").trim());
+      if (
+        !cells.some(
+          (c) => SUBTOTAL_RE.test(c) || GRAND_RE.test(c) || /^total$/i.test(c),
+        )
+      ) {
+        continue;
+      }
+      for (const cell of row) {
+        const cd = errorCode(cell ?? "");
+        if (cd) {
+          code = cd;
+          break;
+        }
       }
     }
-    if (summaryErr) {
-      docErrors.push(`The SUMMARY sheet shows ${summaryErr} in a total cell.`);
-    }
-    if (totalErr) {
-      docErrors.push(`A total cell in the packing list shows ${totalErr}.`);
+    if (code) {
+      docErrors.push(`A total cell in the packing list shows ${code}.`);
     }
   }
-  // Invoice sheet number vs packing-list invoice number.
+  // Invoice sheet number vs the packing-list invoice number. The
+  // reference is the header invoice value when it is usable, otherwise
+  // the invoice number typed in the order details, otherwise one found
+  // in the file name.
   const packingInvoice = headerValues["invoiceNo"] ?? null;
+  const typedInvoice =
+    current.invoiceNo != null && current.invoiceNo.trim() !== ""
+      ? current.invoiceNo.trim()
+      : null;
+  const referenceInvoice =
+    packingInvoice ?? typedInvoice ?? invoiceFromFileName(file.name);
   for (const [name, sAoa] of sheets) {
     if (name === packingName || !/invoice/i.test(name)) continue;
-    const v = labelValue(sAoa, /invoice\s*(no|num|number|#)/i);
-    if (v.found && v.value != null && !v.isError && packingInvoice) {
-      const inv = v.value.trim();
-      if (inv !== packingInvoice) {
-        docErrors.push(
-          `Invoice sheet number is ${inv} instead of ${packingInvoice} (the packing list invoice) — they do not match.`,
-        );
-      }
+    const inv = findInvoiceNumber(sAoa);
+    if (inv == null) {
+      incomplete.push(`no invoice number could be read on the "${name}" sheet`);
+      continue;
+    }
+    if (referenceInvoice == null) {
+      incomplete.push(
+        `the invoice sheet number (${inv}) could not be compared — no packing-list invoice number was found`,
+      );
+      continue;
+    }
+    if (!sameInvoice(inv, referenceInvoice)) {
+      docErrors.push(
+        `Invoice sheet number is ${inv} instead of ${referenceInvoice} (the packing list invoice) — they do not match.`,
+      );
     }
   }
+  const docCheckNote =
+    incomplete.length > 0 ? `${incomplete.join("; ")}.` : null;
 
   // ----- figures to offer -------------------------------------------------------
   const netScan = labelValue(aoa, /net\s*weight/i);
@@ -762,27 +1233,51 @@ export async function readDetailFile(
           ? String(detailPieces)
           : null,
     cartons:
-      statedCartons != null
-        ? String(statedCartons)
+      grand?.cartons != null
+        ? String(grand.cartons)
         : cartonsKnown
           ? String(detailCartons)
+          : statedCartons != null
+            ? String(statedCartons)
+            : null,
+    cbm:
+      meas.statedTotal != null
+        ? String(meas.statedTotal)
+        : statedCbm != null
+          ? String(statedCbm)
           : null,
-    cbm: statedCbm != null ? String(statedCbm) : null,
     netWeight:
-      netScan.value != null && !netScan.isError
-        ? netScan.value.replace(/,/g, "")
-        : null,
+      grand?.net != null
+        ? String(grand.net)
+        : netScan.value != null && !netScan.isError
+          ? netScan.value.replace(/,/g, "")
+          : null,
     grossWeight:
-      grossScan.value != null && !grossScan.isError
-        ? grossScan.value.replace(/,/g, "")
-        : null,
+      grand?.gross != null
+        ? String(grand.gross)
+        : grossScan.value != null && !grossScan.isError
+          ? grossScan.value.replace(/,/g, "")
+          : null,
   };
-  const poScan = labelValue(aoa, /\bpo\s*(no|num|number|#)/i);
-  const orderScan = labelValue(aoa, /order\s*(qty|quantity)/i);
+  const poScan = scanHeaderField(
+    aoa,
+    /\border\s*(no|num|number|#)/i,
+    lay.headerRow,
+  );
+  const orderScan = scanHeaderField(
+    aoa,
+    /order\s*(qty|quantity)/i,
+    lay.headerRow,
+  );
+  const poFallback = labelValue(aoa, /\bpo\s*(no|num|number|#)/i);
+  const orderFallback = labelValue(aoa, /order\s*(qty|quantity)/i);
 
   const warnings: string[] = [];
   for (const e of docErrors) {
     warnings.push(`Packing list file needs correction: ${e}`);
+  }
+  if (docCheckNote) {
+    warnings.push(`Document check incomplete: ${docCheckNote}`);
   }
   for (const l of lines) {
     if (!l.ok) warnings.push(`Detail check: ${l.text}`);
@@ -791,6 +1286,11 @@ export async function readDetailFile(
   const summaryText = [
     ...lines.map((l) => `${l.ok ? "PASS" : "PROBLEM"}: ${l.text}`),
     ...docErrors.map((e) => `Document error: ${e}`),
+    ...(docCheckNote
+      ? [`Document check incomplete: ${docCheckNote}`]
+      : docErrors.length === 0
+        ? ["Document scan: no errors found."]
+        : []),
   ].join("\n");
 
   const correctionParagraph =
@@ -805,16 +1305,21 @@ export async function readDetailFile(
     recognised: true,
     lines,
     docErrors,
+    docCheckNote,
     warnings,
     figures,
     poNumber:
-      poScan.found && poScan.value != null && !poScan.isError
+      poScan.value != null
         ? poScan.value.trim()
-        : null,
+        : poFallback.found && poFallback.value != null && !poFallback.isError
+          ? poFallback.value.trim()
+          : null,
     orderQty:
-      orderScan.value != null && !orderScan.isError
+      orderScan.value != null
         ? orderScan.value.replace(/,/g, "")
-        : null,
+        : orderFallback.value != null && !orderFallback.isError
+          ? orderFallback.value.replace(/,/g, "")
+          : null,
     summaryText,
     layout: lay,
     correctionParagraph,

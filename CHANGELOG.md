@@ -3,6 +3,17 @@
 A plain-English record of what changed in each version of Packing List
 Checker, newest first.
 
+## Unreleased — December 2026
+
+- Approved a new warm design (soft violet accent) and a workbench layout:
+  two columns on desktop, a step-by-step wizard on phones, History as its
+  own view.
+- Fixed the detail checker for real factory files: broken `#REF!` cells are
+  no longer dropped while reading, so header and summary errors are listed.
+- Connected this GitHub repository to the Vercel project
+  "packing-list-checker", so pushes now create Vercel deployments
+  automatically.
+
 ## Version 3 — 4 December 2026
 
 - Added a detail-row checker for factory packing-list Excel files: it checks

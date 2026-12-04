@@ -164,6 +164,17 @@ const SAMPLE = {
 
 const DRAFT_KEY = "packing-list-checker-draft-v2";
 const THEME_KEY = "plc-theme";
+
+// The six steps of the phone wizard (also the numbered sections on
+// desktop). History is not a step — it is its own view.
+const WIZARD_STEPS = [
+  { en: "Order details", bn: "অর্ডারের তথ্য" },
+  { en: "Dummy figures", bn: "ডামি সংখ্যা" },
+  { en: "Final figures", bn: "ফাইনাল সংখ্যা" },
+  { en: "Detail check", bn: "বিস্তারিত যাচাই" },
+  { en: "Result", bn: "ফলাফল" },
+  { en: "Drafts", bn: "খসড়া" },
+];
 const SAVE_TIMEOUT_MS = 15000;
 
 type ThemeChoice = "light" | "dark" | "system";
@@ -675,9 +686,9 @@ function BiLabel({
   bn: string;
 }) {
   return (
-    <label htmlFor={htmlFor} className="block text-sm font-semibold text-[var(--text)]">
+    <label htmlFor={htmlFor} className="block text-[13px] font-semibold text-[var(--text)]">
       {en}
-      <span className="block text-xs font-normal text-[var(--dim)]">{bn}</span>
+      <span className="block text-xs font-normal text-[var(--muted)]">{bn}</span>
     </label>
   );
 }
@@ -709,12 +720,19 @@ function FigureCard({
     React.InputHTMLAttributes<HTMLInputElement>
   >;
   return (
-    <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+    <section
+      className={
+        target === "final"
+          ? "rounded-[var(--radius)] border-2 border-[var(--accent)] bg-[var(--surface)] p-5 shadow-[var(--shadow)]"
+          : "rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)]"
+      }
+    >
       <h2 className="font-display text-lg font-bold text-[var(--text)]">
         {step != null ? (
           <span
             aria-hidden="true"
-            className="mr-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] align-middle text-sm font-bold text-[var(--accent-ink)]"
+            className="mr-2.5 inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] align-middle text-sm font-bold text-[var(--accent)]"
+            style={{ backgroundColor: "var(--accent-tint)" }}
           >
             {step}
           </span>
@@ -746,10 +764,10 @@ function FigureCard({
                 placeholder="—"
                 value={value}
                 onChange={(e) => onChange(def.key, e.target.value)}
-                className={`num mt-1 min-h-11 w-full rounded-lg border bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)] ${
+                className={`num mt-1.5 min-h-[46px] w-full rounded-[10px] border-[1.5px] bg-[var(--input-bg)] px-3.5 py-2.5 text-base font-semibold text-[var(--text)] ${
                   value.trim() === ""
                     ? "border-[var(--danger)]"
-                    : "border-[var(--border)]"
+                    : "border-[var(--input-border)]"
                 }`}
               />
               {value.trim() === "" ? (
@@ -777,7 +795,7 @@ function FigureCard({
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
-          className="min-h-12 w-full rounded-lg border-2 border-dashed border-[var(--accent)] px-4 py-3 text-base font-semibold text-[var(--accent)]"
+          className="min-h-12 w-full rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--surface-alt)] px-4 py-3 text-base font-semibold text-[var(--accent)]"
         >
           Upload CSV / Excel for these figures
         </button>
@@ -847,7 +865,7 @@ function ImportConfirmDialog({
             {FIELD_DEFS.map((def) => {
               const v = parsed.figures[def.key];
               return (
-                <tr key={def.key} className="border-b border-[var(--border)] last:border-b-0">
+                <tr key={def.key} className="border-b border-[var(--hairline)] last:border-b-0 hover:bg-[var(--surface-alt)]">
                   <th scope="row" className="py-2 pr-2 text-sm font-semibold text-[var(--text)]">
                     {def.label}
                     {def.unit ? <span className="font-normal text-[var(--dim)]"> ({def.unit})</span> : null}
@@ -868,14 +886,14 @@ function ImportConfirmDialog({
           <button
             type="button"
             onClick={onConfirm}
-            className="min-h-12 rounded-lg bg-[var(--accent)] px-5 py-3 text-lg font-bold text-[var(--accent-ink)]"
+            className="btn-primary min-h-[52px] rounded-[10px] px-5 py-3 text-lg font-bold"
           >
             Use these figures
           </button>
           <button
             type="button"
             onClick={onCancel}
-            className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+            className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
           >
             Cancel — keep my typed figures
           </button>
@@ -923,7 +941,7 @@ function DetailConfirmDialog({
             <button
               type="button"
               onClick={onCancel}
-              className="mt-4 min-h-12 w-full rounded-lg bg-[var(--accent)] px-5 py-3 text-lg font-bold text-[var(--accent-ink)]"
+              className="btn-primary mt-4 min-h-[52px] w-full rounded-[10px] px-5 py-3 text-lg font-bold"
             >
               OK — keep my typed figures
             </button>
@@ -938,8 +956,9 @@ function DetailConfirmDialog({
               {result.lines.map((l) => (
                 <li
                   key={l.label}
-                  className="rounded-lg border border-[var(--border)] px-3 py-2"
+                  className="rounded-xl border px-3 py-2"
                   style={{
+                    borderColor: l.ok ? "var(--ok-border)" : "var(--warn-border)",
                     backgroundColor: l.ok ? "var(--ok-bg)" : "var(--warn-bg)",
                   }}
                 >
@@ -952,9 +971,9 @@ function DetailConfirmDialog({
             </ul>
             {result.docErrors.length > 0 ? (
               <div
-                className="mt-3 rounded-lg border px-3 py-2"
+                className="mt-3 rounded-xl border px-3 py-2"
                 style={{
-                  borderColor: "var(--danger)",
+                  borderColor: "var(--danger-border)",
                   backgroundColor: "var(--danger-bg)",
                 }}
               >
@@ -967,6 +986,17 @@ function DetailConfirmDialog({
                   ))}
                 </ul>
               </div>
+            ) : result.docCheckNote ? (
+              <p
+                className="mt-3 rounded-xl border px-3 py-2 text-base font-semibold text-[var(--text)]"
+                style={{
+                  borderColor: "var(--warn-border)",
+                  backgroundColor: "var(--warn-bg)",
+                }}
+              >
+                ⚠ Document check incomplete: {result.docCheckNote} The file
+                was not confirmed clean.
+              </p>
             ) : (
               <p className="mt-3 text-base font-semibold" style={{ color: "var(--ok)" }}>
                 ✓ No document errors found (no #REF!, no blank header fields,
@@ -977,14 +1007,14 @@ function DetailConfirmDialog({
               <button
                 type="button"
                 onClick={onConfirm}
-                className="min-h-12 rounded-lg bg-[var(--accent)] px-5 py-3 text-lg font-bold text-[var(--accent-ink)]"
+                className="btn-primary min-h-[52px] rounded-[10px] px-5 py-3 text-lg font-bold"
               >
                 Use these figures
               </button>
               <button
                 type="button"
                 onClick={onCancel}
-                className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+                className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
               >
                 Cancel — keep my typed figures
               </button>
@@ -1107,6 +1137,11 @@ export function App() {
   const [theme, setTheme] = useState<ThemeChoice>(() =>
     typeof window === "undefined" ? "system" : loadThemeChoice(),
   );
+  // Layout state: History is its own view; on phones the check is a
+  // step wizard (1 Order, 2 Dummy, 3 Final, 4 Detail, 5 Result, 6 Drafts).
+  const [view, setView] = useState<"check" | "history">("check");
+  const [wizardStep, setWizardStep] = useState(1);
+  const [maxStep, setMaxStep] = useState(1);
   const [pendingDetail, setPendingDetail] = useState<{
     result: DetailResult;
     source: string;
@@ -1370,6 +1405,9 @@ export function App() {
       setEmailBEdited(false);
       setSaveMsg("Loaded from history.");
       setSaveError(null);
+      setView("check");
+      setWizardStep(5);
+      setMaxStep((m) => Math.max(m, 5));
       scrollToEl(resultsRef.current);
     },
     onError: (err) => {
@@ -1840,6 +1878,7 @@ export function App() {
             finalCartons: parseNum(fin.cartons),
             finalShipQty: parseNum(fin.shipQty),
             finalCbm: parseNum(fin.cbm),
+            invoiceNo: invoiceNo || null,
           },
           savedLayoutForFactory,
         );
@@ -1968,6 +2007,9 @@ export function App() {
     setUploadMsgs({ dummy: null, final: null });
     setPasteText("");
     setPasteMsg(null);
+    setView("check");
+    setWizardStep(1);
+    setMaxStep(1);
     try {
       window.localStorage.removeItem(DRAFT_KEY);
     } catch {
@@ -2060,16 +2102,39 @@ export function App() {
     ].join("\n");
   };
 
-  const verdictStyle = (v: Verdict): { border: string; bg: string; ink: string } => {
+  const verdictStyle = (
+    v: Verdict,
+  ): { border: string; bg: string; ink: string; tile: string } => {
     switch (v) {
       case "ok":
-        return { border: "var(--ok)", bg: "var(--ok-bg)", ink: "var(--ok)" };
+        return {
+          border: "var(--ok-border)",
+          bg: "var(--ok-bg)",
+          ink: "var(--ok)",
+          tile: "var(--ok)",
+        };
       case "tolerance":
-        return { border: "var(--warn-ink)", bg: "var(--warn-bg)", ink: "var(--warn-ink)" };
+      case "amend":
+        return {
+          border: "var(--warn-border)",
+          bg: "var(--warn-bg)",
+          ink: "var(--warn-ink)",
+          tile: "var(--amber-tile)",
+        };
       case "incomplete":
-        return { border: "var(--dim)", bg: "var(--surface)", ink: "var(--dim)" };
+        return {
+          border: "var(--border)",
+          bg: "var(--surface-alt)",
+          ink: "var(--dim)",
+          tile: "var(--muted)",
+        };
       default:
-        return { border: "var(--danger)", bg: "var(--danger-bg)", ink: "var(--danger)" };
+        return {
+          border: "var(--danger-border)",
+          bg: "var(--danger-bg)",
+          ink: "var(--danger)",
+          tile: "var(--danger)",
+        };
     }
   };
   const vs = verdictStyle(analysis.verdict);
@@ -2091,53 +2156,101 @@ export function App() {
       : VERDICT_LABELS[analysis.verdict];
 
   const inputCls =
-    "num mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)]";
+    "num mt-1.5 min-h-[46px] w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base font-semibold text-[var(--text)]";
   const textInputCls =
-    "mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base text-[var(--text)]";
+    "mt-1.5 min-h-[46px] w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base font-semibold text-[var(--text)]";
 
   const stepBadge = (n: number) => (
     <span
       aria-hidden="true"
-      className="mr-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] align-middle text-sm font-bold text-[var(--accent-ink)]"
+      className="mr-2.5 inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] align-middle text-sm font-bold text-[var(--accent)]"
+            style={{ backgroundColor: "var(--accent-tint)" }}
     >
       {n}
     </span>
   );
 
-  // Slim progress indicator across the six steps.
+  // ----- phone step wizard --------------------------------------------------
   const figuresFilled = FIELD_DEFS.every(
     (d) => dummy[d.key].trim() !== "" && fin[d.key].trim() !== "",
   );
-  const progressSteps = [
-    poNumber.trim() !== "" && orderQty.trim() !== "",
-    dummy.shipQty.trim() !== "" || dummy.cartons.trim() !== "",
-    fin.shipQty.trim() !== "" || fin.cartons.trim() !== "",
+  const wizardDone = [
+    poNumber.trim() !== "" && factory.trim() !== "" && orderQty.trim() !== "",
+    FIELD_DEFS.every((d) => dummy[d.key].trim() !== ""),
+    FIELD_DEFS.every((d) => fin[d.key].trim() !== ""),
+    detailResult != null || savedDetailSummary !== "",
     figuresFilled,
     loadedId != null,
-    (history.data?.checks.length ?? 0) > 0,
   ];
-
+  const goStep = (n: number) => {
+    const next = Math.min(6, Math.max(1, n));
+    setWizardStep(next);
+    setMaxStep((m) => Math.max(m, next));
+    window.scrollTo({ top: 0 });
+  };
+  const canGoStep = (n: number) =>
+    n <= maxStep || wizardDone.slice(0, n - 1).every(Boolean);
+  // Below 768px only the current wizard step is shown; on desktop and in
+  // print every step is visible (.step-hidden-mobile in theme.css).
+  const stepCls = (n: number) => (wizardStep === n ? "" : "step-hidden-mobile");
+  const avatarInitial = (
+    signature.trim().split("\n")[0]?.trim().charAt(0) ||
+    buyer.trim().charAt(0) ||
+    "P"
+  ).toUpperCase();
   return (
     <div className="min-h-screen bg-[var(--bg)]">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      <main className="mx-auto w-full max-w-3xl px-4 pb-28 lg:max-w-6xl lg:pb-10">
-        <div className="flex flex-wrap items-start justify-between gap-3 pt-5">
-          <p className="max-w-xl text-base text-[var(--text)]">
-            Type the dummy (booking) figures and the final packing list figures.
-            The check runs as you type — no button to press. Your typing is
-            autosaved on this device.
-          </p>
-          <div className="no-print">
-            <span className="block text-sm font-semibold text-[var(--text)]">
-              Theme
-              <span className="block text-xs font-normal text-[var(--dim)]">
-                থিম
-              </span>
+      <SafeAreaTopScrim backgroundColor="var(--surface)" />
+      <header
+        className="no-print sticky top-0 z-40 border-b border-[var(--border)] backdrop-blur-md"
+        style={{ backgroundColor: "var(--header-bg)" }}
+      >
+        <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 md:max-w-6xl">
+          <div className="order-1 flex min-w-0 items-center gap-3">
+            <span
+              aria-hidden="true"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] text-[20px] font-extrabold text-white shadow-[var(--shadow-primary)]"
+              style={{ backgroundImage: "var(--primary-gradient)" }}
+            >
+              ✓
+            </span>
+            <div className="min-w-0">
+              <h1
+                className="font-display truncate text-[19px] font-extrabold leading-tight sm:text-[22px]"
+                style={{ color: "var(--header-text)" }}
+              >
+                Packing List Checker
+              </h1>
+              <p
+                className="truncate text-[13px] font-medium"
+                style={{ color: "var(--header-dim)" }}
+              >
+                PO {poNumber.trim() || "—"} • {factory.trim() || "No factory"}
+              </p>
+            </div>
+          </div>
+          <div className="order-3 flex w-full flex-wrap items-center justify-between gap-2.5 sm:order-2 sm:w-auto sm:justify-start">
+            <span
+              className="inline-flex min-h-9 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[13px] font-semibold text-[var(--text)]"
+              aria-label={`Buyer: ${buyer.trim() || "Payperwear"}`}
+            >
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: "#12b76a" }}
+              />
+              {buyer.trim() || "Payperwear"}
+            </span>
+            <span
+              className="text-[13px] font-semibold"
+              style={{ color: "var(--header-dim)" }}
+            >
+              থিম / Theme
             </span>
             <div
               role="radiogroup"
               aria-label="Theme"
-              className="mt-1 inline-flex overflow-hidden rounded-lg border border-[var(--border)]"
+              className="inline-flex overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface-alt)] p-1"
             >
               {(
                 [
@@ -2152,12 +2265,11 @@ export function App() {
                   role="radio"
                   aria-checked={theme === o.v}
                   onClick={() => setTheme(o.v)}
-                  className="min-h-11 px-3 py-2 text-sm font-semibold"
+                  className="min-h-9 rounded-full px-3 py-1.5 text-[13px] font-semibold"
                   style={{
                     backgroundColor:
-                      theme === o.v ? "var(--accent)" : "var(--surface)",
-                    color:
-                      theme === o.v ? "var(--accent-ink)" : "var(--text)",
+                      theme === o.v ? "var(--accent)" : "transparent",
+                    color: theme === o.v ? "var(--accent-ink)" : "var(--dim)",
                   }}
                 >
                   {o.label}
@@ -2165,33 +2277,137 @@ export function App() {
               ))}
             </div>
           </div>
+          <span
+            aria-hidden="true"
+            className="order-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-[var(--accent)] sm:order-3"
+            style={{ backgroundColor: "var(--accent-tint)" }}
+          >
+            {avatarInitial}
+          </span>
+          <div className="no-print order-4 flex w-full flex-wrap items-center gap-2">
+            {view === "history" ? (
+              <button
+                type="button"
+                onClick={() => setView("check")}
+                className="btn-secondary min-h-10 rounded-[10px] px-3 py-2 text-sm font-semibold"
+              >
+                ← Back to check
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setView("history")}
+                className="btn-secondary min-h-10 rounded-[10px] px-3 py-2 text-sm font-semibold"
+              >
+                History · ইতিহাস
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleNew}
+              className="btn-secondary min-h-10 rounded-[10px] px-3 py-2 text-sm font-semibold"
+            >
+              New check
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="btn-primary min-h-10 rounded-[10px] px-3 py-2 text-sm font-bold disabled:opacity-60"
+            >
+              {saving ? "Saving…" : "Save check"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadPdf()}
+              className="btn-secondary min-h-10 rounded-[10px] px-3 py-2 text-sm font-semibold"
+            >
+              Download report (PDF)
+            </button>
+          </div>
         </div>
-        <div
-          className="no-print mt-3 flex gap-1"
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={6}
-          aria-valuenow={progressSteps.filter(Boolean).length}
-          aria-label="Check progress"
-        >
-          {progressSteps.map((done, i) => (
-            <span
-              key={i}
-              className="h-1.5 flex-1 rounded-full"
+      </header>
+      <main className="mx-auto w-full max-w-3xl px-4 pb-28 md:max-w-6xl md:pb-10">
+        {view === "check" ? (
+        <>
+        <p className="no-print mt-5 hidden max-w-2xl text-[15px] text-[var(--dim)] md:block">
+          Type the dummy (booking) figures and the final packing list figures.
+          The check runs as you type — no button to press. Your typing is
+          autosaved on this device.
+        </p>
+        <div className="no-print mt-4 md:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-sm font-semibold text-[var(--accent)]">
+              Step {wizardStep} of 6 — {WIZARD_STEPS[wizardStep - 1]?.en} ·{" "}
+              {WIZARD_STEPS[wizardStep - 1]?.bn}
+            </p>
+            <p className="num text-sm font-semibold text-[var(--dim)]">
+              {Math.round((wizardStep / 6) * 100)}% complete
+            </p>
+          </div>
+          <div
+            className="mt-2 h-[6px] overflow-hidden rounded-full"
+            style={{ backgroundColor: "var(--hairline)" }}
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={6}
+            aria-valuenow={wizardStep}
+            aria-label="Check progress"
+          >
+            <div
+              aria-hidden="true"
+              className="h-full rounded-full transition-all"
               style={{
-                backgroundColor: done ? "var(--accent)" : "var(--border)",
+                width: `${(wizardStep / 6) * 100}%`,
+                backgroundImage: "var(--primary-gradient)",
               }}
             />
-          ))}
+          </div>
+          <ol className="mt-3 flex flex-wrap gap-1.5" aria-label="Steps">
+            {WIZARD_STEPS.map((s, i) => {
+              const n = i + 1;
+              const done = wizardDone[i] ?? false;
+              const current = n === wizardStep;
+              return (
+                <li key={s.en}>
+                  <button
+                    type="button"
+                    disabled={!canGoStep(n)}
+                    onClick={() => goStep(n)}
+                    aria-current={current ? "step" : undefined}
+                    aria-label={`Step ${n}: ${s.en}`}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold disabled:opacity-50"
+                    style={{
+                      backgroundColor: done
+                        ? "var(--ok-bg)"
+                        : current
+                          ? "var(--accent-tint)"
+                          : "var(--surface)",
+                      borderColor: done
+                        ? "var(--ok-border)"
+                        : current
+                          ? "var(--accent)"
+                          : "var(--border)",
+                      color: done
+                        ? "var(--ok)"
+                        : current
+                          ? "var(--accent)"
+                          : "var(--dim)",
+                    }}
+                  >
+                    <span aria-hidden="true">{done ? "✓" : n}</span>
+                    {s.en}
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
         </div>
-        <ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold text-[var(--accent)]">
-          <li>1 · Type figures</li>
-          <li>2 · See the verdict</li>
-          <li>3 · Copy the email</li>
-        </ol>
 
+        <div className="mt-5 md:grid md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] md:items-start md:gap-5">
+          <div className="flex min-w-0 flex-col">
         {/* Order details */}
-        <section className="mt-5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+        <section className={`rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(1)}`}>
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             {stepBadge(1)}
             Order details
@@ -2442,7 +2658,7 @@ export function App() {
         </section>
 
         {/* Paste figures */}
-        <section className="no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+        <section className={`no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(3)}`}>
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             Paste figures from email / WhatsApp
           </h2>
@@ -2468,7 +2684,7 @@ export function App() {
             <button
               type="button"
               onClick={downloadTemplate}
-              className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
             >
               Download sample CSV template
             </button>
@@ -2482,12 +2698,12 @@ export function App() {
             onChange={(e) => setPasteText(e.target.value)}
             rows={5}
             placeholder={"Ship qty: 86,450\nCartons: 1,002\nCBM: 62.30\nNet weight: 14,875.40\nGross weight: 16,395.80"}
-            className="mt-3 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base leading-relaxed text-[var(--text)]"
+            className="mt-3 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
           />
           <button
             type="button"
             onClick={handlePasteRead}
-            className="mt-3 min-h-12 w-full rounded-lg bg-[var(--accent)] px-5 py-3 text-lg font-bold text-[var(--accent-ink)]"
+            className="btn-primary mt-3 min-h-[52px] w-full rounded-[10px] px-5 py-3 text-lg font-bold"
           >
             Read pasted figures
           </button>
@@ -2499,7 +2715,7 @@ export function App() {
         </section>
 
         {/* Figure sets */}
-        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className={`mt-4 ${stepCls(2)}`}>
           <FigureCard
             title="Dummy / Booking figures"
             bn="ডামি / বুকিংয়ের সংখ্যা"
@@ -2513,6 +2729,8 @@ export function App() {
             onUpload={handleUpload}
             uploadMsg={uploadMsgs.dummy}
           />
+        </div>
+        <div className={`mt-4 ${stepCls(3)}`}>
           <FigureCard
             title="Final packing list figures"
             bn="ফাইনাল প্যাকিং লিস্টের সংখ্যা"
@@ -2528,37 +2746,34 @@ export function App() {
           />
         </div>
 
-        <div className="no-print mt-4 flex flex-wrap gap-3">
-          <button
-            type="button"
-            onClick={() => scrollToEl(resultsRef.current)}
-            className="min-h-12 flex-1 rounded-lg bg-[var(--accent)] px-5 py-3 text-lg font-bold text-[var(--accent-ink)]"
-          >
-            See result ↓
-          </button>
+        <div className="no-print mt-4 hidden flex-wrap gap-3 md:flex">
           <button
             type="button"
             onClick={handleSample}
-            className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+            className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
           >
             Load sample data
           </button>
           <button
             type="button"
             onClick={handleNew}
-            className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+            className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
           >
             New check (clear all)
           </button>
         </div>
 
+          </div>
+          <div className="flex min-w-0 flex-col">
         {/* Result */}
-        <div ref={resultsRef} className="mt-6 scroll-mt-4">
-          <h2 className="font-display text-xl font-bold text-[var(--text)]">
-            {stepBadge(4)}
-            Result
-          </h2>
-          <p className="text-sm text-[var(--dim)]">ফলাফল</p>
+        <div ref={resultsRef} className="mt-6 scroll-mt-24 md:mt-0">
+          <div className={stepCls(5)}>
+            <h2 className="font-display text-xl font-bold text-[var(--text)]">
+              {stepBadge(5)}
+              Result
+            </h2>
+            <p className="text-sm text-[var(--dim)]">ফলাফল</p>
+          </div>
           <div className="hidden print:block">
             <h1 className="font-display text-2xl font-extrabold text-[var(--text)]">
               Packing List Check Report
@@ -2578,33 +2793,53 @@ export function App() {
             </p>
           </div>
 
-          <div className="mt-3 grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(300px,2fr)_3fr]">
-          <div className="flex flex-col gap-4 lg:sticky lg:top-4">
+          <div className="mt-3 flex flex-col gap-4">
+          <div className="flex flex-col gap-4 md:contents">
           <div
-            className="rounded-[var(--radius)] border-2 p-5 shadow-[var(--shadow)]"
+            className={`rounded-[var(--radius)] border p-5 shadow-[var(--shadow)] ${stepCls(5)} md:z-10 md:order-1 md:sticky md:top-24`}
             style={{ borderColor: vs.border, backgroundColor: vs.bg }}
             role="status"
             aria-label={`Verdict: ${verdictHeading}`}
           >
-            <p className="text-sm font-bold tracking-wide text-[var(--dim)]">
-              VERDICT · সিদ্ধান্ত
-            </p>
-            <p
-              className="font-display mt-1 text-3xl font-extrabold uppercase leading-tight"
-              style={{ color: vs.ink }}
-            >
-              {analysis.verdict === "ok"
-                ? "✓ "
-                : analysis.verdict === "tolerance"
-                  ? "⚠ "
+            <div className="flex items-start gap-4">
+              <span
+                aria-hidden="true"
+                className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] text-[22px] font-extrabold text-white"
+                style={{ backgroundColor: vs.tile }}
+              >
+                {analysis.verdict === "ok"
+                  ? "✓"
                   : analysis.verdict === "incomplete"
-                    ? "… "
-                    : "✗ "}
-              {verdictHeading}
-            </p>
-            <p className="num mt-2 text-base font-bold text-[var(--text)]">
-              {excessLine}
-            </p>
+                    ? "…"
+                    : "⚠"}
+              </span>
+              <div className="min-w-0">
+                <span
+                  className="inline-block rounded-full border px-2.5 py-1 text-xs font-extrabold uppercase tracking-wide"
+                  style={{
+                    backgroundColor: "var(--surface)",
+                    borderColor: vs.border,
+                    color: vs.ink,
+                  }}
+                >
+                  {analysis.verdict === "ok"
+                    ? "All clear"
+                    : analysis.verdict === "amend" || analysis.verdict === "hold"
+                      ? "Action needed"
+                      : "Check needed"}
+                  {" · সিদ্ধান্ত"}
+                </span>
+                <p className="font-display mt-2 text-[25px] font-extrabold leading-snug text-[var(--text)]">
+                  {verdictHeading}
+                </p>
+                <p
+                  className="num mt-1.5 text-base font-semibold"
+                  style={{ color: vs.ink }}
+                >
+                  {excessLine}
+                </p>
+              </div>
+            </div>
             <ul className="mt-3 list-disc space-y-1 pl-5 text-base text-[var(--text)]">
               {displayReasons.map((r) => (
                 <li key={r}>{r}</li>
@@ -2634,9 +2869,9 @@ export function App() {
 
           {fit.lines.length > 0 ? (
             <section
-              className="rounded-[var(--radius)] border p-4 shadow-[var(--shadow)]"
+              className={`rounded-[var(--radius)] border p-4 shadow-[var(--shadow)] ${stepCls(5)} md:order-6`}
               style={{
-                borderColor: fit.status === "over" ? "var(--danger)" : "var(--ok)",
+                borderColor: fit.status === "over" ? "var(--danger-border)" : "var(--ok-border)",
                 backgroundColor:
                   fit.status === "over" ? "var(--danger-bg)" : "var(--ok-bg)",
               }}
@@ -2667,9 +2902,9 @@ export function App() {
             </section>
           ) : null}
 
-          {detailResult || savedDetailSummary ? (
-            <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+            <section className={`rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(4)} md:order-3`}>
               <h3 className="font-display text-lg font-bold text-[var(--text)]">
+                {stepBadge(4)}
                 Detail check
               </h3>
               <p className="text-sm text-[var(--dim)]">
@@ -2677,106 +2912,206 @@ export function App() {
                 {detailResult ? "" : " (saved with this check)"}.
               </p>
               {detailResult ? (
-                <ul className="mt-2 space-y-1.5 text-base text-[var(--text)]">
+                <ul className="mt-2 space-y-2 text-base text-[var(--text)]">
                   {detailResult.lines.map((l) => (
-                    <li key={l.label}>
-                      <span className="font-bold">
-                        {l.ok ? "✓ Pass" : "⚠ Problem"} — {l.label}:
-                      </span>{" "}
-                      {l.text}
+                    <li key={l.label} className="flex items-start gap-2.5">
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
+                        style={{
+                          backgroundColor: l.ok
+                            ? "var(--ok-bg)"
+                            : "var(--warn-bg)",
+                          color: l.ok ? "var(--ok)" : "var(--warn-ink)",
+                        }}
+                      >
+                        {l.ok ? "✓" : "⚠"}
+                      </span>
+                      <span>
+                        <span className="font-bold">
+                          {l.ok ? "✓ Pass" : "⚠ Problem"} — {l.label}:
+                        </span>{" "}
+                        {l.text}
+                      </span>
                     </li>
                   ))}
                   {detailResult.docErrors.map((e) => (
-                    <li key={e}>
-                      <span className="font-bold">✗ Document error:</span> {e}
+                    <li key={e} className="flex items-start gap-2.5">
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
+                        style={{
+                          backgroundColor: "var(--neg-bg)",
+                          color: "var(--danger)",
+                        }}
+                      >
+                        ✗
+                      </span>
+                      <span>
+                        <span className="font-bold">✗ Document error:</span> {e}
+                      </span>
                     </li>
                   ))}
+                  {detailResult.docCheckNote ? (
+                    <li className="flex items-start gap-2.5">
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
+                        style={{
+                          backgroundColor: "var(--warn-bg)",
+                          color: "var(--warn-ink)",
+                        }}
+                      >
+                        ⚠
+                      </span>
+                      <span>
+                        <span className="font-bold">
+                          ⚠ Document check incomplete:
+                        </span>{" "}
+                        {detailResult.docCheckNote}
+                      </span>
+                    </li>
+                  ) : null}
                 </ul>
-              ) : (
+              ) : savedDetailSummary ? (
                 <pre className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">
                   {savedDetailSummary}
                 </pre>
+              ) : (
+                <p className="mt-2 text-base text-[var(--dim)]">
+                  No packing list file has been checked yet. Upload the
+                  factory Excel file (.xls/.xlsx) with the Final figures and
+                  confirm it — the detail rows, carton ranges, size totals,
+                  CBM and document errors will appear here.
+                </p>
               )}
             </section>
-          ) : null}
           </div>
 
-          <div className="flex min-w-0 flex-col gap-4">
+          <div className="flex min-w-0 flex-col gap-4 md:contents">
 
           {/* Comparison table */}
-          <section className="overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow)]">
+          <section className={`overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow)] ${stepCls(5)} md:order-2`}>
             <h2 className="font-display px-4 pt-4 text-lg font-bold text-[var(--text)]">
               Comparison
             </h2>
             <div className="overflow-x-auto">
             <table className="mt-2 w-full min-w-[20rem] border-collapse text-left">
               <thead>
-                <tr className="border-y border-[var(--border)] text-sm text-[var(--dim)]">
-                  <th scope="col" className="px-4 py-2 font-semibold">Figure</th>
-                  <th scope="col" className="px-2 py-2 text-right font-semibold">Dummy</th>
-                  <th scope="col" className="px-2 py-2 text-right font-semibold">Final</th>
-                  <th scope="col" className="px-4 py-2 text-right font-semibold">Difference</th>
+                <tr className="border-y border-[var(--hairline)] text-xs uppercase tracking-wide text-[var(--muted)]">
+                  <th scope="col" className="px-4 py-2.5 font-semibold">Figure</th>
+                  <th scope="col" className="px-2 py-2.5 text-right font-semibold">Dummy</th>
+                  <th scope="col" className="px-2 py-2.5 text-right font-semibold">Final</th>
+                  <th scope="col" className="px-4 py-2.5 text-right font-semibold">Difference</th>
                 </tr>
               </thead>
               <tbody>
-                {analysis.rows.map((row, rowIdx) => (
+                {analysis.rows.map((row) => (
                   <tr
                     key={row.def.key}
-                    className="border-b border-[var(--border)] last:border-b-0"
-                    style={{
-                      backgroundColor:
-                        row.diff == null
-                          ? undefined
-                          : row.changed
-                            ? "var(--changed-bg)"
-                            : rowIdx % 2 === 1
-                              ? "var(--row-alt)"
-                              : undefined,
-                    }}
+                    className="border-b border-[var(--hairline)] last:border-b-0 hover:bg-[var(--surface-alt)]"
                   >
                     <th scope="row" className="px-4 py-3 text-base font-semibold text-[var(--text)]">
                       {row.def.label}
                       {row.def.unit ? (
-                        <span className="block text-xs font-normal text-[var(--dim)]">
+                        <span className="block text-xs font-normal text-[var(--muted)]">
                           {row.def.unit}
                         </span>
                       ) : null}
                     </th>
-                    <td className="num px-2 py-3 text-right text-base text-[var(--text)]">
+                    <td className="num px-2 py-3 text-right text-base text-[var(--dim)]">
                       {fmtVal(row.dummy, row.def.decimals)}
                     </td>
-                    <td className="num px-2 py-3 text-right text-base text-[var(--text)]">
-                      {fmtVal(row.final, row.def.decimals)}
-                    </td>
                     <td
-                      className="num px-4 py-3 text-right text-base font-bold"
+                      className="num px-2 py-3 text-right text-base font-semibold"
                       style={{
-                        color:
-                          row.diff == null
-                            ? "var(--dim)"
-                            : row.changed
-                              ? "var(--danger)"
-                              : "var(--ok)",
+                        color: row.changed ? "var(--neg-ink)" : "var(--text)",
                       }}
                     >
-                      {row.diff == null ? "—" : fmtDiff(row.diff, row.def.decimals)}
-                      {row.diff != null ? (
-                        <span
-                          className="mt-1 inline-block rounded-full px-2 py-0.5 text-xs font-bold"
-                          style={{
-                            color: row.changed ? "var(--danger)" : "var(--ok)",
-                            backgroundColor: row.changed
-                              ? "var(--surface)"
-                              : "var(--ok-bg)",
-                            border: "1px solid currentColor",
-                          }}
-                        >
-                          {row.changed ? "≠ Changed" : "✓ Match"}
-                        </span>
-                      ) : null}
+                      {fmtVal(row.final, row.def.decimals)}
+                    </td>
+                    <td className="num px-4 py-3 text-right">
+                      {row.diff == null ? (
+                        <span className="text-base font-bold text-[var(--dim)]">—</span>
+                      ) : (
+                        <>
+                          <span
+                            className="inline-block rounded-full px-2.5 py-1 text-sm font-bold"
+                            style={{
+                              color: row.changed ? "var(--neg-ink)" : "var(--ok)",
+                              backgroundColor: row.changed
+                                ? "var(--neg-bg)"
+                                : "var(--ok-bg)",
+                            }}
+                          >
+                            {fmtDiff(row.diff, row.def.decimals)}
+                          </span>
+                          <span
+                            className="block text-xs font-bold"
+                            style={{
+                              color: row.changed ? "var(--neg-ink)" : "var(--ok)",
+                            }}
+                          >
+                            {row.changed ? "≠ Changed" : "✓ Match"}
+                          </span>
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))}
+                {analysis.excessPcs != null && analysis.excessPct != null ? (
+                  <tr className="border-b border-[var(--hairline)] last:border-b-0 hover:bg-[var(--surface-alt)]">
+                    <th scope="row" className="px-4 py-3 text-base font-semibold text-[var(--text)]">
+                      Excess over order
+                      <span className="block text-xs font-normal text-[var(--muted)]">
+                        pcs · order qty {fmtVal(analysis.orderQtyNum, 0)} pcs
+                      </span>
+                    </th>
+                    <td className="num px-2 py-3 text-right text-base text-[var(--dim)]">
+                      —
+                    </td>
+                    <td className="num px-2 py-3 text-right text-base font-semibold text-[var(--text)]">
+                      {fmtVal(
+                        analysis.rows.find((r) => r.def.key === "shipQty")
+                          ?.final ?? null,
+                        0,
+                      )}
+                    </td>
+                    <td className="num px-4 py-3 text-right">
+                      <span
+                        className="inline-block rounded-full px-2.5 py-1 text-sm font-bold"
+                        style={{
+                          color:
+                            analysis.excessPcs > 0
+                              ? "var(--warn-ink)"
+                              : "var(--ok)",
+                          backgroundColor:
+                            analysis.excessPcs > 0
+                              ? "var(--warn-bg)"
+                              : "var(--ok-bg)",
+                        }}
+                      >
+                        {fmtDiff(analysis.excessPcs, 0)} pcs
+                      </span>
+                      <span
+                        className="block text-xs font-bold"
+                        style={{
+                          color:
+                            analysis.excessPcs > 0
+                              ? "var(--warn-ink)"
+                              : "var(--ok)",
+                        }}
+                      >
+                        {fmtPct(analysis.excessPct)}
+                        {analysis.excessPcs > 0
+                          ? " · Excess"
+                          : analysis.excessPcs < 0
+                            ? " · Under order"
+                            : " · Exact"}
+                      </span>
+                    </td>
+                  </tr>
+                ) : null}
               </tbody>
             </table>
             </div>
@@ -2788,7 +3123,7 @@ export function App() {
           </section>
 
           {/* Sanity checks */}
-          <section className="overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow)]">
+          <section className={`overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow)] ${stepCls(5)} md:order-4`}>
             <h2 className="font-display px-4 pt-4 text-lg font-bold text-[var(--text)]">
               Sanity checks
             </h2>
@@ -2799,18 +3134,18 @@ export function App() {
             <div className="overflow-x-auto">
             <table className="mt-2 w-full min-w-[20rem] border-collapse text-left">
               <thead>
-                <tr className="border-y border-[var(--border)] text-sm text-[var(--dim)]">
-                  <th scope="col" className="px-4 py-2 font-semibold">Check</th>
-                  <th scope="col" className="px-2 py-2 text-right font-semibold">Dummy</th>
-                  <th scope="col" className="px-2 py-2 text-right font-semibold">Final</th>
-                  <th scope="col" className="px-4 py-2 text-right font-semibold">Change</th>
+                <tr className="border-y border-[var(--hairline)] text-xs uppercase tracking-wide text-[var(--muted)]">
+                  <th scope="col" className="px-4 py-2.5 font-semibold">Check</th>
+                  <th scope="col" className="px-2 py-2.5 text-right font-semibold">Dummy</th>
+                  <th scope="col" className="px-2 py-2.5 text-right font-semibold">Final</th>
+                  <th scope="col" className="px-4 py-2.5 text-right font-semibold">Change</th>
                 </tr>
               </thead>
               <tbody>
                 {analysis.sanity.map((s) => (
                   <tr
                     key={s.key}
-                    className="border-b border-[var(--border)] last:border-b-0"
+                    className="border-b border-[var(--hairline)] last:border-b-0 hover:bg-[var(--surface-alt)]"
                     style={{
                       backgroundColor: s.suspicious ? "var(--warn-bg)" : undefined,
                     }}
@@ -2848,9 +3183,9 @@ export function App() {
           {/* Warnings */}
           {analysis.issues.length > 0 || detailWarnings.length > 0 ? (
             <section
-              className="rounded-[var(--radius)] border p-4 shadow-[var(--shadow)]"
+              className={`rounded-[var(--radius)] border p-4 shadow-[var(--shadow)] ${stepCls(5)} md:order-5`}
               style={{
-                borderColor: "var(--warn-ink)",
+                borderColor: "var(--warn-border)",
                 backgroundColor: "var(--warn-bg)",
               }}
               aria-live="polite"
@@ -2869,8 +3204,8 @@ export function App() {
             </section>
           ) : (
             <section
-              className="rounded-[var(--radius)] border p-4"
-              style={{ borderColor: "var(--ok)", backgroundColor: "var(--ok-bg)" }}
+              className={`rounded-[var(--radius)] border p-4 ${stepCls(5)} md:order-5`}
+              style={{ borderColor: "var(--ok-border)", backgroundColor: "var(--ok-bg)" }}
             >
               <p className="text-base font-semibold" style={{ color: "var(--ok)" }}>
                 ✓ No warnings. All figures match and nothing is missing.
@@ -2881,8 +3216,9 @@ export function App() {
           </div>
 
           {/* Save / export */}
+          <div className={stepCls(6)}>
           <h2 className="font-display mt-6 text-xl font-bold text-[var(--text)]">
-            {stepBadge(5)}
+            {stepBadge(6)}
             Drafts &amp; report
           </h2>
           <p className="text-sm text-[var(--dim)]">খসড়া ও রিপোর্ট</p>
@@ -2891,7 +3227,7 @@ export function App() {
               type="button"
               onClick={handleSave}
               disabled={saving}
-              className="min-h-12 flex-1 rounded-lg bg-[var(--accent)] px-5 py-3 text-lg font-bold text-[var(--accent-ink)] disabled:opacity-60"
+              className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-5 py-3 text-lg font-bold disabled:opacity-60"
             >
               {saving ? "Saving…" : "Save this check"}
               <span className="block text-xs font-semibold">এই চেকটি সেভ করুন</span>
@@ -2899,28 +3235,28 @@ export function App() {
             <button
               type="button"
               onClick={() => void downloadPdf()}
-              className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
             >
               Download PDF report
             </button>
             <button
               type="button"
               onClick={downloadReport}
-              className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
             >
               Download report (.txt)
             </button>
             <button
               type="button"
               onClick={() => void copyText(reportText, "report")}
-              className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
             >
               {copied === "report" ? "Copied" : "Copy report"}
             </button>
             <button
               type="button"
               onClick={() => void copyText(whatsappText, "whatsapp")}
-              className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
             >
               {copied === "whatsapp" ? "Copied" : "Copy WhatsApp summary"}
             </button>
@@ -2940,10 +3276,11 @@ export function App() {
               This check is saved in history (#{loadedId}).
             </p>
           ) : null}
+          </div>
         </div>
 
         {/* Email drafts */}
-        <section className="no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+        <section className={`no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(6)}`}>
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             Email drafts
           </h2>
@@ -2966,13 +3303,13 @@ export function App() {
               setEmailAEdited(true);
             }}
             rows={14}
-            className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base leading-relaxed text-[var(--text)]"
+            className="mt-2 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
           />
           <div className="mt-2 flex flex-wrap gap-3">
             <button
               type="button"
               onClick={() => void copyText(emailA, "emailA")}
-              className="min-h-12 flex-1 rounded-lg bg-[var(--accent)] px-5 py-3 text-lg font-bold text-[var(--accent-ink)]"
+              className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-5 py-3 text-lg font-bold"
             >
               {copied === "emailA" ? "Copied" : "Copy Draft A"}
             </button>
@@ -2980,7 +3317,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setEmailAEdited(false)}
-                className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+                className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
               >
                 Reset draft
               </button>
@@ -3001,13 +3338,13 @@ export function App() {
               setEmailBEdited(true);
             }}
             rows={14}
-            className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base leading-relaxed text-[var(--text)]"
+            className="mt-2 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
           />
           <div className="mt-2 flex flex-wrap gap-3">
             <button
               type="button"
               onClick={() => void copyText(emailB, "emailB")}
-              className="min-h-12 flex-1 rounded-lg bg-[var(--accent)] px-5 py-3 text-lg font-bold text-[var(--accent-ink)]"
+              className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-5 py-3 text-lg font-bold"
             >
               {copied === "emailB" ? "Copied" : "Copy Draft B"}
             </button>
@@ -3015,7 +3352,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setEmailBEdited(false)}
-                className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+                className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
               >
                 Reset draft
               </button>
@@ -3035,14 +3372,14 @@ export function App() {
               value={signature}
               onChange={(e) => setSignature(e.target.value)}
               placeholder="Your name — printed under “Best regards” in both drafts"
-              className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base text-[var(--text)]"
+              className="mt-1.5 min-h-[46px] w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base font-semibold text-[var(--text)]"
             />
           </div>
           <button
             type="button"
             onClick={() => signatureMutation.mutate(signature)}
             disabled={signatureMutation.isPending}
-            className="mt-2 min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)] disabled:opacity-60"
+            className="btn-secondary mt-2 min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold disabled:opacity-60"
           >
             {signatureMutation.isPending ? "Saving…" : "Save signature"}
           </button>
@@ -3051,8 +3388,11 @@ export function App() {
           ) : null}
         </section>
 
+          </div>
+        </div>
+
         {/* Settings (Version 3) */}
-        <section className="no-print mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+        <section className={`no-print mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(6)}`}>
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             Settings
           </h2>
@@ -3124,7 +3464,7 @@ export function App() {
               return (
                 <div
                   key={t}
-                  className="rounded-lg border border-[var(--border)] p-3"
+                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-alt)] p-3"
                 >
                   <p className="text-base font-bold text-[var(--text)]">{t}</p>
                   <label
@@ -3191,7 +3531,7 @@ export function App() {
                 JSON.stringify(capacityDraft ?? capacities),
               )
             }
-            className="mt-3 min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)] disabled:opacity-60"
+            className="btn-secondary mt-3 min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold disabled:opacity-60"
           >
             {capacityMutation.isPending ? "Saving…" : "Save capacities"}
           </button>
@@ -3200,10 +3540,21 @@ export function App() {
           ) : null}
         </section>
 
-        {/* History */}
-        <section className="no-print mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+        </>
+        ) : null}
+
+        {/* History — its own view, opened from the header */}
+        {view === "history" ? (
+        <>
+        <button
+          type="button"
+          onClick={() => setView("check")}
+          className="btn-secondary no-print mt-5 min-h-11 rounded-[10px] px-4 py-2 text-base font-semibold"
+        >
+          ← Back to check
+        </button>
+        <section className="no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)]">
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
-            {stepBadge(6)}
             History
           </h2>
           <p className="text-sm text-[var(--dim)]">পূর্বের চেকসমূহ</p>
@@ -3246,14 +3597,14 @@ export function App() {
             <button
               type="button"
               onClick={() => void exportHistoryExcel()}
-              className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
             >
               Export to Excel
             </button>
             <button
               type="button"
               onClick={() => void exportWeeklySummary()}
-              className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
             >
               Weekly summary (Excel)
             </button>
@@ -3277,14 +3628,35 @@ export function App() {
               No saved checks match your search or filter.
             </p>
           ) : (
-            <ul className="mt-3 divide-y divide-[var(--border)]">
+            <ul className="mt-3 divide-y divide-[var(--hairline)]">
               {filteredHistory.map((item: HistoryItem) => (
                 <li key={item.id} className="py-2">
                   <div className="flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] text-[var(--accent)]"
+                      style={{ backgroundColor: "var(--accent-tint)" }}
+                    >
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <path d="M14 2v6h6" />
+                        <path d="M9 13h6" />
+                        <path d="M9 17h6" />
+                      </svg>
+                    </span>
                     <button
                       type="button"
                       onClick={() => loadMutation.mutate(item.id)}
-                      className="min-h-11 flex-1 rounded-lg px-2 py-1 text-left"
+                      className="min-h-11 min-w-0 flex-1 rounded-lg px-2 py-1 text-left"
                       aria-label={`Open check for PO ${item.poNumber}`}
                     >
                       <span className="block text-base font-bold text-[var(--text)]">
@@ -3326,7 +3698,7 @@ export function App() {
                             : item.verdict === "tolerance"
                               ? "var(--warn-bg)"
                               : item.verdict === "incomplete"
-                                ? "var(--bg)"
+                                ? "var(--surface-alt)"
                                 : "var(--danger-bg)",
                       }}
                     >
@@ -3341,7 +3713,7 @@ export function App() {
                         style={{
                           color: "var(--warn-ink)",
                           backgroundColor: "var(--warn-bg)",
-                          border: "1px solid var(--warn-ink)",
+                          border: "1px solid var(--warn-border)",
                         }}
                       >
                         ⚠ Chase
@@ -3364,7 +3736,7 @@ export function App() {
                           status: e.target.value as CheckStatus,
                         })
                       }
-                      className="min-h-11 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                      className="min-h-11 flex-1 rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-2 py-1 text-sm font-semibold text-[var(--text)]"
                     >
                       {STATUS_OPTIONS.map((s) => (
                         <option key={s.value} value={s.value}>
@@ -3400,9 +3772,13 @@ export function App() {
             </ul>
           )}
         </section>
+        </>
+        ) : null}
 
+        {view === "check" ? (
+        <>
         {/* How to use */}
-        <section className="no-print mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+        <section className={`no-print mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(6)}`}>
           <h2 className="font-display text-lg font-bold text-[var(--text)]">How to use</h2>
           <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-base text-[var(--text)]">
             <li>Pick the factory, type the PO number and order qty. Buyer is Payperwear by default.</li>
@@ -3436,33 +3812,70 @@ export function App() {
             </li>
           </ol>
         </section>
+        </>
+        ) : null}
       </main>
 
-      {/* Sticky phone action bar */}
-      <div className="no-print fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border)] bg-[var(--surface)] px-3 pb-[env(safe-area-inset-bottom)] pt-2 shadow-[var(--shadow)] lg:hidden">
+      {/* Sticky phone wizard bar */}
+      <div className="no-print fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border)] bg-[var(--surface)] px-3 pb-[env(safe-area-inset-bottom)] pt-2 shadow-[var(--shadow)] md:hidden">
         <div className="mx-auto flex max-w-3xl gap-2">
-          <button
-            type="button"
-            onClick={() => scrollToEl(resultsRef.current)}
-            className="min-h-12 flex-1 rounded-lg bg-[var(--accent)] px-3 py-2 text-base font-bold text-[var(--accent-ink)]"
-          >
-            See result
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="min-h-12 flex-1 rounded-lg border border-[var(--accent)] bg-[var(--surface)] px-3 py-2 text-base font-bold text-[var(--accent)] disabled:opacity-60"
-          >
-            {saving ? "Saving…" : "Save"}
-          </button>
-          <button
-            type="button"
-            onClick={handleNew}
-            className="min-h-12 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base font-semibold text-[var(--text)]"
-          >
-            New check
-          </button>
+          {view === "history" ? (
+            <button
+              type="button"
+              onClick={() => setView("check")}
+              className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-3 py-2 text-base font-bold"
+            >
+              ← Back to check
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => goStep(wizardStep - 1)}
+                disabled={wizardStep <= 1}
+                className="btn-secondary min-h-[52px] flex-1 rounded-[10px] px-3 py-2 text-base font-semibold disabled:opacity-50"
+              >
+                ← Back
+              </button>
+              {wizardStep === 5 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={saving}
+                    className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-3 py-2 text-base font-bold disabled:opacity-60"
+                  >
+                    {saving ? "Saving…" : "Save check"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadPdf()}
+                    className="btn-secondary min-h-[52px] flex-1 rounded-[10px] px-3 py-2 text-base font-semibold"
+                  >
+                    Report (PDF)
+                  </button>
+                </>
+              ) : null}
+              {wizardStep < 6 ? (
+                <button
+                  type="button"
+                  onClick={() => goStep(wizardStep + 1)}
+                  className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-3 py-2 text-base font-bold"
+                >
+                  Next →
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={saving}
+                  className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-3 py-2 text-base font-bold disabled:opacity-60"
+                >
+                  {saving ? "Saving…" : "Save check"}
+                </button>
+              )}
+            </>
+          )}
         </div>
       </div>
 
@@ -3507,20 +3920,20 @@ export function App() {
               readOnly
               rows={7}
               value={chaseDraftFor(chaseItem)}
-              className="mt-3 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base leading-relaxed text-[var(--text)]"
+              className="mt-3 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
             />
             <div className="mt-3 flex flex-col gap-2">
               <button
                 type="button"
                 onClick={() => void copyText(chaseDraftFor(chaseItem), "chase")}
-                className="min-h-12 rounded-lg bg-[var(--accent)] px-5 py-3 text-lg font-bold text-[var(--accent-ink)]"
+                className="btn-primary min-h-[52px] rounded-[10px] px-5 py-3 text-lg font-bold"
               >
                 {copied === "chase" ? "Copied" : "Copy chase message"}
               </button>
               <button
                 type="button"
                 onClick={() => setChaseItem(null)}
-                className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+                className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
               >
                 Close
               </button>
@@ -3550,7 +3963,7 @@ export function App() {
                   key={m.id}
                   type="button"
                   onClick={() => handleUpdateExisting(m.id)}
-                  className="min-h-12 rounded-lg bg-[var(--accent)] px-4 py-3 text-left text-base font-bold text-[var(--accent-ink)]"
+                  className="btn-primary min-h-[52px] rounded-[10px] px-4 py-3 text-left text-base font-bold"
                 >
                   Update existing check
                   <span className="block text-xs font-semibold">
@@ -3568,7 +3981,7 @@ export function App() {
               <button
                 type="button"
                 onClick={handleSaveAsNew}
-                className="min-h-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-base font-semibold text-[var(--text)]"
+                className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
               >
                 Save as new version
               </button>
