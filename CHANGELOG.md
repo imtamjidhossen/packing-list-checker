@@ -5,6 +5,12 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Ibrahim carton ranges now list every range exactly as the file
+  states it (SMOKE 1–10, 11–53, 53–109, …) with the duplicate and
+  span-mismatch flags, the Sizes group shows each size's two numbers
+  side by side, and starting a new check or loading the sample now
+  clears the previous file's scan completely, so flags can never leak
+  from one shipment into the next.
 - Rewrote the RKG detail-row summing to follow the sheet exactly:
   repeated header rows are all recognised, blank rows never stop the
   scan, and the Sound sheet now adds up from its own detail rows

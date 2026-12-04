@@ -2652,6 +2652,8 @@ export function App() {
     setLayoutNotice(null);
     setDetailResult(null);
     setSavedDetailSummary("");
+    setPendingDetail(null);
+    setPendingImport(null);
     setPendingLayout(null);
     setLoadedId(null);
     setEmailAEdited(false);
@@ -2683,6 +2685,21 @@ export function App() {
     setEmailBEdited(false);
     setSaveMsg(null);
     setSaveError(null);
+    // Document-scan state is per file: loading the sample starts a new
+    // check, so every flag, sheet name and detail result from a
+    // previously uploaded file is cleared — nothing from an earlier
+    // file may leak into this check's dialog, verdict, drafts or PDF.
+    setDetailResult(null);
+    setSavedDetailSummary("");
+    setPendingDetail(null);
+    setPendingImport(null);
+    setPendingLayout(null);
+    setFinHighlights({});
+    setDummyHighlights({});
+    setOrderHighlight(null);
+    setChangeNotes([]);
+    setLayoutNotice(null);
+    setUploadMsgs({ dummy: null, final: null });
   };
 
   const filteredHistory = useMemo(() => {
