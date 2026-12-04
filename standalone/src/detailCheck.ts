@@ -908,6 +908,87 @@ export interface DetailCheckInput {
   poNumber?: string | null;
 }
 
+// A number format is a date format when, outside any quoted literal,
+// it carries date tokens in a date-shaped pattern (dd.mm.yyyy,
+// m/d/yy, yyyy-mm-dd …). Used together with DATE_TEXT_RE to keep date
+// cells' formatted text ("07.03.2023") instead of their serial number
+// when the cached-value overlay below repairs unreadable numeric cells.
+const DATE_TEXT_RE =
+  /^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$|^\d{4}[./-]\d{1,2}[./-]\d{1,2}$|^\d{1,2}\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
+
+function isDateFormat(fmt: string | undefined): boolean {
+  if (!fmt) return false;
+  const bare = fmt.replace(/"[^"]*"/g, "").replace(/\[[^\]]*\]/g, "");
+  return (
+    /y{2,4}/i.test(bare) &&
+    /(m{1,2}|d{1,2})/i.test(bare) &&
+    /[./-]/.test(bare)
+  );
+}
+
+// Convert one worksheet to the string grid the checker works on.
+//
+// The grid text comes from sheet_to_json with raw:false — each cell's
+// FORMATTED text. For formula cells that text is produced by the
+// formatter from the cached result, and in some browsers / file
+// writers it comes back missing or garbled for exactly the formula
+// cells (a factory-original .xlsx stores CTN NO from/to as formulas),
+// while the cached numeric value itself is present in the cell. The
+// totals survive that through the size×qty fallback, but the carton
+// ranges — built only from the stated from/to values, never derived —
+// were lost, and the ranges line reported "could not be read".
+//
+// So every numeric cell whose formatted text does not parse back to a
+// number is repaired from its CACHED value (cell.v): the value the
+// file itself stored for the formula. Date-formatted cells keep their
+// formatted text (their value is a serial number, not a figure), and
+// error cells are restored afterwards by the caller-visible loop in
+// readDetailFile (kept here so the document scan can see #REF! etc.).
+export function sheetToGrid(
+  XLSX: typeof import("xlsx"),
+  sheet: import("xlsx").WorkSheet,
+): string[][] {
+  const aoa = XLSX.utils.sheet_to_json(sheet, {
+    header: 1,
+    raw: false,
+    defval: "",
+  }) as unknown[][];
+  const grid = aoa.map((r) => r.map((c) => String(c ?? "")));
+  for (const addr of Object.keys(sheet)) {
+    if (addr.startsWith("!")) continue;
+    const cell = (sheet as Record<string, unknown>)[addr] as
+      | { t?: string; v?: unknown; z?: string }
+      | undefined;
+    if (!cell) continue;
+    const { r, c } = XLSX.utils.decode_cell(addr);
+    while (grid.length <= r) grid.push([]);
+    const row = grid[r] ?? (grid[r] = []);
+    if (cell.t === "e") {
+      // sheet_to_json silently drops spreadsheet error cells (#REF! and
+      // friends), which would make broken header/total cells look
+      // blank. Put them back so the document scan can report them.
+      const w = (cell as { w?: string }).w;
+      row[c] = w ?? "#REF!";
+      continue;
+    }
+    if (
+      cell.t === "n" &&
+      typeof cell.v === "number" &&
+      Number.isFinite(cell.v) &&
+      !isDateFormat(cell.z)
+    ) {
+      // The formatted text is authoritative when it parses as a number
+      // (or reads as a date); only an unreadable cell (blank, formula
+      // text, garbled format) is repaired from the cached value.
+      const current = (row[c] ?? "").trim();
+      if (parseCellNum(current) == null && !DATE_TEXT_RE.test(current)) {
+        row[c] = String(cell.v);
+      }
+    }
+  }
+  return grid;
+}
+
 export async function readDetailFile(
   file: File,
   current: DetailCheckInput,
@@ -922,29 +1003,15 @@ export async function readDetailFile(
   for (const name of wb.SheetNames) {
     const sheet = wb.Sheets[name];
     if (!sheet) continue;
-    const aoa = XLSX.utils.sheet_to_json(sheet, {
-      header: 1,
-      raw: false,
-      defval: "",
-    }) as unknown[][];
-    const grid = aoa.map((r) => r.map((c) => String(c ?? "")));
-    // sheet_to_json silently drops spreadsheet error cells (#REF! and
-    // friends), which would make broken header/total cells look blank.
-    // Put them back from the worksheet's error cells so the document
-    // scan can see and report them.
+    const grid = sheetToGrid(XLSX, sheet);
     const formulas: string[] = [];
     for (const addr of Object.keys(sheet)) {
       if (addr.startsWith("!")) continue;
       const cell = (sheet as Record<string, unknown>)[addr] as
-        | { t?: string; w?: string; f?: unknown }
+        | { f?: unknown }
         | undefined;
       if (!cell) continue;
       if (typeof cell.f === "string" && cell.f !== "") formulas.push(cell.f);
-      if (cell.t !== "e") continue;
-      const { r, c } = XLSX.utils.decode_cell(addr);
-      while (grid.length <= r) grid.push([]);
-      const row = grid[r] ?? (grid[r] = []);
-      row[c] = cell.w ?? "#REF!";
     }
     sheetFormulas.set(name, formulas);
     sheets.set(name, grid);
