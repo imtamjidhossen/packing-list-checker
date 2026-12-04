@@ -1,0 +1,1 @@
+{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"cd standalone && bun run build","framework":null,"installCommand":"cd standalone && bun install","outputDirectory":"standalone/dist"}
