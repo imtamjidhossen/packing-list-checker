@@ -5,6 +5,16 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Final polish (Build 2026-12-05 · v5 polish): Hold-safe drafts (a held
+  shipment's letters never promise handover), air shipments worded as
+  air with their own freight section, cut-off Holds with Chase badges
+  and chase drafts, one ranked warnings list with deduplicated verdict
+  reasons, inspection Holds with a recorded hand-over override, strict
+  input validation, the same parser in batch checks, deterministic
+  totals, a stronger paste parser, a full Settings control panel
+  (letterhead, defaults, chase timing, sanity threshold, layout
+  manager, backup reminders, large text, Bangla toggle, PDF options,
+  Cc hints), and phone/desktop/accessibility polish throughout.
 - Verdict priority fix (Build 2026-12-05 · v4.1 verdict): document
   errors alongside changed figures now give "Amend booking before
   handover" with "Corrected file required" instead of Hold, and a

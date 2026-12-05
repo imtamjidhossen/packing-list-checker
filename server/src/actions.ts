@@ -11,6 +11,7 @@ const numOrNull = z.number().finite().min(0).max(1_000_000_000).nullable();
 
 const verdictEnum = z.enum(schema.VERDICTS);
 const statusEnum = z.enum(schema.CHECK_STATUSES);
+const inspectionEnum = z.enum(schema.INSPECTION_RESULTS);
 
 const checkShape = z.object({
   id: z.number(),
@@ -39,6 +40,12 @@ const checkShape = z.object({
   detailSummary: z.string(),
   containerType: z.string(),
   containerCount: z.number().nullable(),
+  previousQty: z.number().nullable(),
+  airQty: z.number().nullable(),
+  containerGroup: z.string(),
+  inspectionDate: z.string(),
+  inspectionResult: inspectionEnum,
+  styleBreakdown: z.string(),
   status: statusEnum,
   version: z.number(),
   createdAt: z.string(),
@@ -83,6 +90,12 @@ function toCheck(row: CheckRow): z.infer<typeof checkShape> {
     detailSummary: row.detailSummary,
     containerType: row.containerType,
     containerCount: row.containerCount,
+    previousQty: row.previousQty,
+    airQty: row.airQty,
+    containerGroup: row.containerGroup,
+    inspectionDate: row.inspectionDate,
+    inspectionResult: row.inspectionResult,
+    styleBreakdown: row.styleBreakdown,
     status: row.status,
     version: row.version,
     createdAt: row.createdAt.toISOString(),
@@ -118,6 +131,12 @@ const checkFields = {
   detailSummary: z.string().max(6000),
   containerType: z.string().trim().max(10),
   containerCount: numOrNull,
+  previousQty: numOrNull,
+  airQty: numOrNull,
+  containerGroup: z.string().trim().max(80),
+  inspectionDate: z.string().trim().max(10),
+  inspectionResult: inspectionEnum,
+  styleBreakdown: z.string().max(20000),
 };
 
 type CheckFields = z.infer<z.ZodObject<typeof checkFields>>;
@@ -149,6 +168,12 @@ function valuesFrom(args: CheckFields) {
     detailSummary: args.detailSummary,
     containerType: args.containerType,
     containerCount: args.containerCount,
+    previousQty: args.previousQty,
+    airQty: args.airQty,
+    containerGroup: args.containerGroup,
+    inspectionDate: args.inspectionDate,
+    inspectionResult: args.inspectionResult,
+    styleBreakdown: args.styleBreakdown,
   };
 }
 
@@ -244,10 +269,20 @@ export const Actions = {
           id: z.number(),
           poNumber: z.string(),
           factory: z.string(),
+          invoiceNo: z.string(),
           verdict: verdictEnum,
           status: statusEnum,
           version: z.number(),
           cutOffDate: z.string(),
+          containerGroup: z.string(),
+          inspectionDate: z.string(),
+          inspectionResult: inspectionEnum,
+          orderQty: z.number().nullable(),
+          finalShipQty: z.number().nullable(),
+          finalCartons: z.number().nullable(),
+          finalCbm: z.number().nullable(),
+          finalNetWeight: z.number().nullable(),
+          finalGrossWeight: z.number().nullable(),
           statusChangedAt: z.string().nullable(),
           createdAt: z.string(),
         }),
@@ -260,10 +295,20 @@ export const Actions = {
           id: schema.checks.id,
           poNumber: schema.checks.poNumber,
           factory: schema.checks.factory,
+          invoiceNo: schema.checks.invoiceNo,
           verdict: schema.checks.verdict,
           status: schema.checks.status,
           version: schema.checks.version,
           cutOffDate: schema.checks.cutOffDate,
+          containerGroup: schema.checks.containerGroup,
+          inspectionDate: schema.checks.inspectionDate,
+          inspectionResult: schema.checks.inspectionResult,
+          orderQty: schema.checks.orderQty,
+          finalShipQty: schema.checks.finalShipQty,
+          finalCartons: schema.checks.finalCartons,
+          finalCbm: schema.checks.finalCbm,
+          finalNetWeight: schema.checks.finalNetWeight,
+          finalGrossWeight: schema.checks.finalGrossWeight,
           statusChangedAt: schema.checks.statusChangedAt,
           createdAt: schema.checks.createdAt,
         })
@@ -275,10 +320,20 @@ export const Actions = {
           id: row.id,
           poNumber: row.poNumber,
           factory: row.factory,
+          invoiceNo: row.invoiceNo,
           verdict: row.verdict,
           status: row.status,
           version: row.version,
           cutOffDate: row.cutOffDate,
+          containerGroup: row.containerGroup,
+          inspectionDate: row.inspectionDate,
+          inspectionResult: row.inspectionResult,
+          orderQty: row.orderQty,
+          finalShipQty: row.finalShipQty,
+          finalCartons: row.finalCartons,
+          finalCbm: row.finalCbm,
+          finalNetWeight: row.finalNetWeight,
+          finalGrossWeight: row.finalGrossWeight,
           statusChangedAt: row.statusChangedAt
             ? row.statusChangedAt.toISOString()
             : null,
@@ -505,6 +560,293 @@ export const Actions = {
       await db
         .delete(schema.factoryLayouts)
         .where(eq(schema.factoryLayouts.factory, args.factory));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  findByInvoice: defineAction({
+    description:
+      "Finds saved checks with an exact invoice number, newest first, so the client can warn when an invoice number is reused under a different PO.",
+    request: z.object({ invoiceNo: z.string().trim().min(1).max(60) }),
+    response: z.object({
+      matches: z.array(
+        z.object({
+          id: z.number(),
+          poNumber: z.string(),
+          factory: z.string(),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({
+          id: schema.checks.id,
+          poNumber: schema.checks.poNumber,
+          factory: schema.checks.factory,
+          createdAt: schema.checks.createdAt,
+        })
+        .from(schema.checks)
+        .where(eq(schema.checks.invoiceNo, args.invoiceNo))
+        .orderBy(desc(schema.checks.id))
+        .limit(20);
+      return {
+        matches: rows.map((row) => ({
+          id: row.id,
+          poNumber: row.poNumber,
+          factory: row.factory,
+          createdAt: row.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  listCheckVersions: defineAction({
+    description:
+      "Lists every saved version of one PO in full, newest first, so a reopened check can show what changed since the previous version.",
+    request: z.object({ poNumber: z.string().trim().min(1).max(60) }),
+    response: z.object({ checks: z.array(checkShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.checks)
+        .where(eq(schema.checks.poNumber, args.poNumber))
+        .orderBy(desc(schema.checks.id))
+        .limit(20);
+      return { checks: rows.map(toCheck) };
+    },
+  }),
+
+  exportBackup: defineAction({
+    description:
+      "Exports the full backup: every saved check in full, all settings, and all factory layouts, as JSON strings the client downloads as one file.",
+    request: z.object({}),
+    response: z.object({
+      exportedAt: z.string(),
+      checksJson: z.string(),
+      settingsJson: z.string(),
+      layoutsJson: z.string(),
+      checkCount: z.number(),
+      layoutCount: z.number(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const checkRows = await db
+        .select()
+        .from(schema.checks)
+        .orderBy(schema.checks.id);
+      const settingRows = await db.select().from(schema.settings);
+      const layoutRows = await db.select().from(schema.factoryLayouts);
+      return {
+        exportedAt: new Date().toISOString(),
+        checksJson: JSON.stringify(checkRows.map(toCheck)),
+        settingsJson: JSON.stringify(
+          settingRows.map((r) => ({ key: r.key, value: r.value })),
+        ),
+        layoutsJson: JSON.stringify(
+          layoutRows.map((r) => ({
+            factory: r.factory,
+            layoutJson: r.layoutJson,
+            updatedAt: r.updatedAt.toISOString(),
+          })),
+        ),
+        checkCount: checkRows.length,
+        layoutCount: layoutRows.length,
+      };
+    },
+  }),
+
+  importBackup: defineAction({
+    description:
+      "Restores a backup: inserts checks that are not already in the history (matched by PO + creation time), upserts settings and factory layouts. Returns how many rows were restored.",
+    request: z.object({
+      checksJson: z.string().max(4_000_000),
+      settingsJson: z.string().max(500_000),
+      layoutsJson: z.string().max(500_000),
+    }),
+    response: z.object({
+      restoredChecks: z.number(),
+      restoredSettings: z.number(),
+      restoredLayouts: z.number(),
+    }),
+    handler: async (
+      ctx,
+      args,
+    ): Promise<{
+      restoredChecks: number;
+      restoredSettings: number;
+      restoredLayouts: number;
+    }> => {
+      const db = ctx.db<typeof schema>();
+      const parseArr = (s: string): unknown[] => {
+        try {
+          const p: unknown = JSON.parse(s);
+          return Array.isArray(p) ? p : [];
+        } catch {
+          return [];
+        }
+      };
+      const existing = await db
+        .select({
+          poNumber: schema.checks.poNumber,
+          createdAt: schema.checks.createdAt,
+        })
+        .from(schema.checks);
+      const existingKeys = new Set(
+        existing.map((r) => `${r.poNumber}|${r.createdAt.toISOString()}`),
+      );
+      let restoredChecks = 0;
+      for (const raw of parseArr(args.checksJson)) {
+        const parsed = checkShape.safeParse(raw);
+        if (!parsed.success) continue;
+        const c = parsed.data;
+        const key = `${c.poNumber}|${c.createdAt}`;
+        if (existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        await db.insert(schema.checks).values({
+          ...valuesFrom(c),
+          status: c.status,
+          version: c.version,
+          createdAt: new Date(c.createdAt),
+        });
+        restoredChecks++;
+      }
+      let restoredSettings = 0;
+      for (const raw of parseArr(args.settingsJson)) {
+        if (!raw || typeof raw !== "object") continue;
+        const rec = raw as Record<string, unknown>;
+        if (typeof rec.key !== "string" || typeof rec.value !== "string") {
+          continue;
+        }
+        await db
+          .insert(schema.settings)
+          .values({ key: rec.key, value: rec.value })
+          .onConflictDoUpdate({
+            target: schema.settings.key,
+            set: { value: rec.value },
+          });
+        restoredSettings++;
+      }
+      let restoredLayouts = 0;
+      for (const raw of parseArr(args.layoutsJson)) {
+        if (!raw || typeof raw !== "object") continue;
+        const rec = raw as Record<string, unknown>;
+        if (
+          typeof rec.factory !== "string" ||
+          typeof rec.layoutJson !== "string"
+        ) {
+          continue;
+        }
+        await db
+          .insert(schema.factoryLayouts)
+          .values({
+            factory: rec.factory,
+            layoutJson: rec.layoutJson,
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: schema.factoryLayouts.factory,
+            set: { layoutJson: rec.layoutJson, updatedAt: new Date() },
+          });
+        restoredLayouts++;
+      }
+      ctx.invalidateQueries();
+      return { restoredChecks, restoredSettings, restoredLayouts };
+    },
+  }),
+
+  getV4Settings: defineAction({
+    description:
+      "Loads the Version 4 settings: the air volumetric-weight factor (kg per CBM) and the last-backup date.",
+    request: z.object({}),
+    response: z.object({
+      volumetricFactor: z.string(),
+      lastBackup: z.string(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.settings);
+      const byKey = new Map(rows.map((r) => [r.key, r.value]));
+      return {
+        volumetricFactor: byKey.get("volumetric_factor") ?? "",
+        lastBackup: byKey.get("last_backup") ?? "",
+      };
+    },
+  }),
+
+  saveVolumetricFactor: defineAction({
+    description:
+      "Saves the air volumetric-weight factor (kg per CBM, default 167) used by the air-mode warning.",
+    request: z.object({ factor: z.number().finite().min(1).max(1000) }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .insert(schema.settings)
+        .values({ key: "volumetric_factor", value: String(args.factor) })
+        .onConflictDoUpdate({
+          target: schema.settings.key,
+          set: { value: String(args.factor) },
+        });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getAllSettings: defineAction({
+    description:
+      "Loads every saved setting (key/value pairs) so the client can read the Version 5 preferences: letterhead, defaults, chase timing, sanity threshold, display options, PDF options and Cc hints.",
+    request: z.object({}),
+    response: z.object({
+      entries: z.array(z.object({ key: z.string(), value: z.string() })),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.settings);
+      return {
+        entries: rows.map((r) => ({ key: r.key, value: r.value })),
+      };
+    },
+  }),
+
+  saveSetting: defineAction({
+    description:
+      "Saves one setting value under its key (used for the Version 5 preferences JSON and similar small values).",
+    request: z.object({
+      key: z.string().trim().min(1).max(60),
+      value: z.string().max(20000),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .insert(schema.settings)
+        .values({ key: args.key, value: args.value })
+        .onConflictDoUpdate({
+          target: schema.settings.key,
+          set: { value: args.value },
+        });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  saveLastBackup: defineAction({
+    description: "Records the date of the most recent backup export.",
+    request: z.object({ date: z.string().max(40) }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .insert(schema.settings)
+        .values({ key: "last_backup", value: args.date })
+        .onConflictDoUpdate({
+          target: schema.settings.key,
+          set: { value: args.date },
+        });
       ctx.invalidateQueries();
       return { ok: true };
     },

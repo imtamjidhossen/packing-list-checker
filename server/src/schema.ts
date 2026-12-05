@@ -27,7 +27,15 @@ export const CHECK_STATUSES = [
   "sent_factory",
   "buyer_approved",
   "booking_amended",
+  "inspection_done",
   "handed_over",
+] as const;
+
+export const INSPECTION_RESULTS = [
+  "not_yet",
+  "pass",
+  "fail",
+  "re_inspection",
 ] as const;
 
 export const checks = sqliteTable("checks", {
@@ -57,6 +65,16 @@ export const checks = sqliteTable("checks", {
   detailSummary: text("detail_summary").notNull().default(""),
   containerType: text("container_type").notNull().default(""),
   containerCount: real("container_count"),
+  // Version 4: partial shipments, air qty, container groups, inspection
+  // and the per-style breakdown (JSON) saved with a multi-style check.
+  previousQty: real("previous_qty"),
+  airQty: real("air_qty"),
+  containerGroup: text("container_group").notNull().default(""),
+  inspectionDate: text("inspection_date").notNull().default(""),
+  inspectionResult: text("inspection_result", { enum: INSPECTION_RESULTS })
+    .notNull()
+    .default("not_yet"),
+  styleBreakdown: text("style_breakdown").notNull().default(""),
   status: text("status", { enum: CHECK_STATUSES })
     .notNull()
     .default("checked"),

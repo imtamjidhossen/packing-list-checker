@@ -178,6 +178,7 @@ export const api = {
       containerGroup: string;
       inspectionDate: string;
       inspectionResult: InspectionResult;
+      orderQty: number | null;
       finalShipQty: number | null;
       finalCartons: number | null;
       finalCbm: number | null;
@@ -204,6 +205,7 @@ export const api = {
         containerGroup: c.containerGroup ?? "",
         inspectionDate: c.inspectionDate ?? "",
         inspectionResult: c.inspectionResult ?? "not_yet",
+        orderQty: c.orderQty,
         finalShipQty: c.finalShipQty,
         finalCartons: c.finalCartons,
         finalCbm: c.finalCbm,
@@ -474,6 +476,30 @@ export const api = {
 
   async saveLastBackup(args: { date: string }): Promise<{ ok: true }> {
     saveSetting("last_backup", args.date);
+    return { ok: true };
+  },
+
+  // Version 5 preferences: every V5 setting (letterhead, defaults, chase
+  // timing, sanity threshold, backup reminder, display and PDF options,
+  // Cc hints, handed-over status overrides) lives as one key/value row,
+  // mostly the "app_prefs" and "status_overrides" JSON strings.
+  async getAllSettings(_args?: Record<string, never>): Promise<{
+    entries: { key: string; value: string }[];
+  }> {
+    const settings = loadSettings();
+    return {
+      entries: Object.entries(settings).map(([key, value]) => ({
+        key,
+        value,
+      })),
+    };
+  },
+
+  async saveSetting(args: {
+    key: string;
+    value: string;
+  }): Promise<{ ok: true }> {
+    saveSetting(args.key, args.value);
     return { ok: true };
   },
 };
