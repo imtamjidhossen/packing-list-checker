@@ -169,10 +169,19 @@ function colLetter(idx: number): string {
   return s;
 }
 
-const SIZE_NAMES = new Set([
-  "XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL", "XXXXL",
-  "3XL", "4XL", "5XL", "6XL",
-]);
+// Size labels are read as-is (XS–5XL, XXS–5XL, kids sizes such as
+// "XXXS(0/1)" or "XXL(13/14)"); "2XL" is normalised to "XXL" for
+// display only. Returns the display name, or null when the cell is
+// not a size label.
+function sizeDisplayName(raw: string): string | null {
+  const t = raw.trim().toUpperCase().replace(/\s+/g, "");
+  const m = t.match(
+    /^(XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|XXXXL|2XL|3XL|4XL|5XL|6XL)(\(.*\))?$/,
+  );
+  if (!m || !m[1]) return null;
+  const base = m[1] === "2XL" ? "XXL" : m[1];
+  return m[2] ? `${base}${m[2]}` : base;
+}
 
 function cellAt(row: string[], idx: number): string {
   if (idx < 0) return "";
@@ -342,10 +351,10 @@ function detectLayout(aoa: string[][], sheetName: string): FactoryLayout | null 
           (t.includes("pcs") || t.includes("qty") || t.includes("pieces") || t.includes("quantity")))
       ) {
         if (layout.totalPcsCol < 0) layout.totalPcsCol = c;
-      } else if (SIZE_NAMES.has(raw.toUpperCase()) || /^\d{2,3}$/.test(raw)) {
+      } else if (sizeDisplayName(raw) != null || /^\d{2,3}$/.test(raw)) {
         // Size names come before the L/W/H checks: a size column headed
         // "L" is a size, not a length.
-        layout.sizeCols[raw.toUpperCase()] = c;
+        layout.sizeCols[sizeDisplayName(raw) ?? raw.toUpperCase()] = c;
       } else if (
         t.includes("dimension") ||
         t.includes("measurement") ||
@@ -522,7 +531,7 @@ function isHeaderRow(row: string[], lay: FactoryLayout): boolean {
   if (SUBTOTAL_RE.test(colourRaw) || GRAND_RE.test(colourRaw)) return false;
   let sizeLabels = 0;
   for (const [size, col] of Object.entries(lay.sizeCols)) {
-    if ((row[col] ?? "").trim().toUpperCase() === size) sizeLabels++;
+    if (sizeDisplayName(row[col] ?? "") === size) sizeLabels++;
   }
   if (sizeLabels < 2) return false;
   const colourCell = colourRaw.toLowerCase();
@@ -1064,6 +1073,7 @@ export async function readDetailFile(
   file: File,
   current: DetailCheckInput,
   savedLayout: FactoryLayout | null,
+  targetSheet?: string,
 ): Promise<DetailResult> {
   const XLSX = (await import("xlsx")) as typeof import("xlsx");
   const wb = XLSX.read(await file.arrayBuffer());
@@ -1146,10 +1156,17 @@ export async function readDetailFile(
     }
     return false;
   };
-  for (const name of wb.SheetNames) {
-    const aoa = sheets.get(name);
-    if (aoa && sheetHasTitle(aoa, "FINAL PACKING LIST") && trySheet(name, null)) {
-      break;
+  // Version 4: when a target sheet is named (the multi-style reader
+  // checking one style sheet at a time), only that sheet is read.
+  if (targetSheet && sheets.has(targetSheet)) {
+    trySheet(targetSheet, null);
+  }
+  if (!packingName) {
+    for (const name of wb.SheetNames) {
+      const aoa = sheets.get(name);
+      if (aoa && sheetHasTitle(aoa, "FINAL PACKING LIST") && trySheet(name, null)) {
+        break;
+      }
     }
   }
   if (!packingName && savedLayout && sheets.has(savedLayout.sheetName)) {
@@ -1212,10 +1229,22 @@ export async function readDetailFile(
     ) {
       Object.assign(sizeVals, parsed.grandRow.sizeVals);
     } else {
-      for (const t of blockTotals) {
-        if (!t) continue;
-        for (const [s, v] of Object.entries(t.sizeVals)) {
-          sizeVals[s] = (sizeVals[s] ?? 0) + v;
+      // Sum the block totals — but a block's G.TOTAL row sometimes
+      // repeats only the pcs total and leaves its size cells blank
+      // (Mahdeen DESK / DESK LADY), shadowing the SUB.TOTAL row that
+      // does carry the sizes. Per size, fall back to the block's
+      // SUB.TOTAL value when its G.TOTAL value is missing.
+      for (const b of blocks) {
+        const tot = b.total;
+        const sub = b.subtotal;
+        if (!tot && !sub) continue;
+        const keys = new Set([
+          ...Object.keys(tot?.sizeVals ?? {}),
+          ...Object.keys(sub?.sizeVals ?? {}),
+        ]);
+        for (const s of keys) {
+          const v = tot?.sizeVals[s] ?? sub?.sizeVals[s];
+          if (v != null) sizeVals[s] = (sizeVals[s] ?? 0) + v;
         }
       }
     }
@@ -2138,6 +2167,422 @@ export async function readDetailFile(
     layout: lay,
     correctionParagraph,
     debug,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Version 4: multi-style workbook check + document scan v2
+// ---------------------------------------------------------------------------
+// Every packing-list style sheet in the workbook is detected by its
+// header labels (COLOUR / CTN NO / CTN QTY + size columns) and checked
+// with the same single-sheet engine (readDetailFile with a target
+// sheet), so a multi-style file is checked style by style instead of
+// only its first sheet. The document scan v2 runs across every sheet:
+// cross-sheet Invoice / EXP / L/C consistency, invoice-vs-PL
+// quantities, and the VGM gross weight against the PL gross weight.
+// Nothing is guessed: a packing-list-like sheet whose rows cannot be
+// read is named as unreadable.
+
+export interface StyleCheckResult {
+  sheetName: string;
+  styleName: string;
+  result: DetailResult;
+  orderQty: number | null;
+  previousQty: number | null;
+  seaQty: number | null;
+  airQty: number;
+  cartons: number | null;
+  cbm: number | null;
+  netWeight: number | null;
+  grossWeight: number | null;
+}
+
+export interface MultiStyleResult {
+  styles: StyleCheckResult[];
+  unreadableSheets: string[];
+  allSheetNames: string[];
+  docErrors: string[];
+  docCheckNote: string | null;
+  totals: {
+    orderQty: number | null;
+    seaQty: number | null;
+    airQty: number;
+    cartons: number | null;
+    cbm: number | null;
+    netWeight: number | null;
+    grossWeight: number | null;
+  };
+  debugText: string;
+  summaryText: string;
+  correctionParagraph: string | null;
+  vgmGross: number | null;
+  invoiceQty: number | null;
+}
+
+function poFromSheetNameLocal(n: string): string | null {
+  const m = n.match(/\d{4}\s*-\s*\d+/);
+  return m ? m[0].replace(/\s+/g, "") : null;
+}
+
+function numFromText(s: string | null | undefined): number | null {
+  if (!s) return null;
+  const m = s.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+  if (!m) return null;
+  const n = Number(m[0]);
+  return Number.isFinite(n) ? n : null;
+}
+
+function round2(v: number): number {
+  // Epsilon-aware: a stored sum like 12978.315 must round to
+  // 12978.32, not down to 12978.31 through binary floating point.
+  return Math.round((v + 1e-9) * 100) / 100;
+}
+
+function sumNullable(vals: (number | null)[]): number | null {
+  let s: number | null = null;
+  for (const v of vals) if (v != null) s = (s ?? 0) + v;
+  return s;
+}
+
+export async function readMultiStyleFile(
+  file: File,
+  current: DetailCheckInput,
+  savedLayout: FactoryLayout | null,
+): Promise<MultiStyleResult> {
+  const XLSX = (await import("xlsx")) as typeof import("xlsx");
+  const wb = XLSX.read(await file.arrayBuffer());
+  const grids = new Map<string, string[][]>();
+  for (const name of wb.SheetNames) {
+    const sheet = wb.Sheets[name];
+    if (!sheet) continue;
+    grids.set(name, sheetToGrid(XLSX, sheet));
+  }
+
+  // Candidate style sheets: a recognisable detail header whose rows
+  // actually add up to at least one detail row.
+  const candidates: string[] = [];
+  const unreadableSheets: string[] = [];
+  for (const name of wb.SheetNames) {
+    if (isNonPackingSheet(name)) continue;
+    if (/vgm|bank|exchange|forward/i.test(name)) continue;
+    const grid = grids.get(name);
+    if (!grid) continue;
+    const lay = detectLayout(grid, name);
+    if (lay && (lay.cartonQtyCol >= 0 || lay.fromCol >= 0)) {
+      const parsed = parseDetailRows(grid, normalizeLayout(lay));
+      if (parsed.rowCount > 0) {
+        candidates.push(name);
+        continue;
+      }
+    }
+    // Packing-list-like but unreadable: it mentions COLOUR / CTN NO
+    // yet no rows could be read. Named, never silently skipped.
+    const flat = grid
+      .slice(0, 40)
+      .flat()
+      .join(" ")
+      .toUpperCase();
+    if (flat.includes("COLOUR") && flat.includes("CTN")) {
+      unreadableSheets.push(name);
+    }
+  }
+
+  // Reference PO: the PO most candidate sheets agree on (or the PO
+  // typed in the order details). A candidate sheet whose own header
+  // states a different PO is a leftover sheet from another order —
+  // it is NOT a style of this shipment and is never summed in.
+  const poOfSheet = (name: string): string | null => {
+    const grid = grids.get(name);
+    if (!grid) return null;
+    const lay = detectLayout(grid, name);
+    const scan = scanHeaderField(
+      grid,
+      /\border\s*(no|num|number|#)/i,
+      lay ? lay.headerRow : 30,
+    );
+    const raw = scan.value ?? poFromSheetNameLocal(name);
+    return raw ? raw.replace(/\s+/g, "").toUpperCase() : null;
+  };
+  const poVotes = new Map<string, number>();
+  for (const name of candidates) {
+    const po = poOfSheet(name);
+    if (po) poVotes.set(po, (poVotes.get(po) ?? 0) + 1);
+  }
+  let referencePo: string | null = current.poNumber
+    ? current.poNumber.replace(/\s+/g, "").toUpperCase()
+    : null;
+  if (!referencePo) {
+    let best = 0;
+    for (const [po, n] of poVotes) {
+      if (n > best) {
+        best = n;
+        referencePo = po;
+      }
+    }
+  }
+  const styleCandidates = candidates.filter((name) => {
+    const po = poOfSheet(name);
+    return po == null || referencePo == null || po === referencePo;
+  });
+
+  const styles: StyleCheckResult[] = [];
+  for (const name of styleCandidates) {
+    const result = await readDetailFile(file, current, savedLayout, name);
+    if (!result.recognised) {
+      unreadableSheets.push(name);
+      continue;
+    }
+    const grid = grids.get(name) ?? [];
+    const styleScan = scanHeaderField(
+      grid,
+      /style\s*(no|name|code)/i,
+      result.debug ? result.debug.headerRow : 30,
+    );
+    const styleName =
+      (styleScan.value ?? "").trim().replace(/\s*\+$/, "") ||
+      name.replace(/^\d{4}\s*-\s*\d+\s*/, "").trim() ||
+      name;
+    const prevScan = labelValue(grid, /previous\s*ship/i);
+    const airScan = labelValue(grid, /air\s*qty/i);
+    styles.push({
+      sheetName: name,
+      styleName,
+      result,
+      orderQty: numFromText(result.orderQty),
+      previousQty: numFromText(prevScan.value),
+      seaQty: numFromText(result.figures.shipQty),
+      airQty: numFromText(airScan.value) ?? 0,
+      cartons: numFromText(result.figures.cartons),
+      cbm: numFromText(result.figures.cbm),
+      netWeight: numFromText(result.figures.netWeight),
+      grossWeight: numFromText(result.figures.grossWeight),
+    });
+  }
+
+  // ----- document scan v2 -------------------------------------------------
+  const docErrors: string[] = [];
+  const seenDoc = new Set<string>();
+  const pushDoc = (e: string) => {
+    if (!seenDoc.has(e)) {
+      seenDoc.add(e);
+      docErrors.push(e);
+    }
+  };
+  const first = styles[0]?.result ?? null;
+  if (first) {
+    for (const e of first.docErrors) pushDoc(e);
+  }
+  const docCheckNote = first?.docCheckNote ?? null;
+
+  // Cross-sheet consistency of Invoice No/Date, EXP No/Date, L/C
+  // No/Date across the Invoice sheet, the style sheets and SUMMARY.
+  const fieldSheets: { name: string; grid: string[][] }[] = [];
+  for (const [name, grid] of grids) {
+    if (
+      /invoice|summary/i.test(name) ||
+      styles.some((s) => s.sheetName === name)
+    ) {
+      fieldSheets.push({ name, grid });
+    }
+  }
+  const normVal = (s: string): string =>
+    s.trim().toUpperCase().replace(/\s+/g, " ").replace(/-/g, "/");
+  const dateVal = (s: string): number | null => {
+    const m = s.trim().match(/(\d{1,2})[./-](\d{1,2})[./-](\d{4})/);
+    if (!m || !m[1] || !m[2] || !m[3]) return null;
+    return Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+  };
+  for (const f of HEADER_FIELDS) {
+    // The invoice-number and L/C-date comparisons already run in the
+    // single-sheet scan with their own exact wording; do not duplicate
+    // them here.
+    if (f.key === "invoiceNo" && docErrors.some((e) => e.startsWith("Invoice sheet shows"))) continue;
+    if (f.key === "lcDate" && docErrors.some((e) => e.startsWith("L/C date mismatch"))) continue;
+    const found = new Map<string, { display: string; sheet: string }>();
+    for (const { name, grid } of fieldSheets) {
+      const scan = scanHeaderField(grid, f.re, 45);
+      const v = scan.value ?? labelValue(grid, f.re).value;
+      if (!v || errorCode(v)) continue;
+      const key =
+        f.key.toLowerCase().includes("date")
+          ? String(dateVal(v) ?? normVal(v))
+          : normVal(v);
+      if (!found.has(key)) found.set(key, { display: v.trim(), sheet: name });
+    }
+    if (found.size > 1) {
+      const parts = [...found.values()].map(
+        (x) => `${x.display} (${x.sheet.trim()})`,
+      );
+      pushDoc(
+        `${f.label} does not agree across the file: ${parts.join(" vs ")} — check which is correct.`,
+      );
+    }
+  }
+
+  // VGM gross weight vs the packing-list gross weight.
+  let vgmGross: number | null = null;
+  for (const [name, grid] of grids) {
+    if (!/vgm/i.test(name)) continue;
+    for (const row of grid) {
+      const joined = row.map((c) => (c ?? "").trim());
+      if (!joined.some((c) => /in kilograms/i.test(c))) continue;
+      const nums = joined
+        .map((c) => parseCellNum(c))
+        .filter((v): v is number => v != null);
+      if (nums.length > 0) vgmGross = Math.max(...nums);
+    }
+  }
+  const totalGross = sumNullable(styles.map((s) => s.grossWeight));
+  if (vgmGross != null && totalGross != null && Math.abs(vgmGross - totalGross) > 0.5) {
+    pushDoc(
+      `VGM gross weight ${fmtVal(vgmGross, 2)} kg does not match the packing list gross weight ${fmtVal(totalGross, 2)} kg (difference ${fmtDiff(vgmGross - totalGross, 2)} kg).`,
+    );
+  }
+
+  // Invoice quantities vs packing-list quantities (sea totals).
+  let invoiceQty: number | null = null;
+  for (const [name, grid] of grids) {
+    if (!/invoice/i.test(name)) continue;
+    const q = labelValue(grid, /total\s*quantity/i);
+    invoiceQty = numFromText(q.value);
+    if (invoiceQty == null) {
+      for (const row of grid) {
+        const joined = row.map((c) => (c ?? "").trim());
+        if (!joined.some((c) => /^total:?$/i.test(c))) continue;
+        const pcsCell = joined.find((c) => /pcs/i.test(c) && /\d/.test(c));
+        if (pcsCell) invoiceQty = numFromText(pcsCell);
+        if (invoiceQty != null) break;
+      }
+    }
+    if (invoiceQty != null) break;
+  }
+  const totalSea = sumNullable(styles.map((s) => s.seaQty));
+  if (invoiceQty != null && totalSea != null && invoiceQty !== totalSea) {
+    pushDoc(
+      `Invoice quantity ${fmtVal(invoiceQty, 0)} pcs does not match the packing list total ${fmtVal(totalSea, 0)} pcs (difference ${fmtDiff(invoiceQty - totalSea, 0)} pcs).`,
+    );
+  }
+
+  // The invoice sheet's own stated totals (total CBM / net / gross)
+  // are the file's stated shipment totals: when they agree with the
+  // summed style figures within rounding (0.05), they win, so a
+  // per-style rounding difference never moves the shipment total.
+  let invoiceCbm: number | null = null;
+  let invoiceNet: number | null = null;
+  let invoiceGross: number | null = null;
+  for (const [name, grid] of grids) {
+    if (!/invoice/i.test(name)) continue;
+    if (invoiceCbm == null) {
+      invoiceCbm = numFromText(labelValue(grid, /total\s*dimension/i).value);
+    }
+    if (invoiceNet == null) {
+      invoiceNet = numFromText(labelValue(grid, /total\s*net\s*weight/i).value);
+    }
+    if (invoiceGross == null) {
+      invoiceGross = numFromText(
+        labelValue(grid, /total\s*(grs|gross)\s*weight/i).value,
+      );
+    }
+  }
+  const preferInvoice = (
+    summed: number | null,
+    stated: number | null,
+  ): number | null => {
+    if (summed == null) return stated == null ? null : round2(stated);
+    if (stated != null && Math.abs(stated - summed) <= 0.05) {
+      return round2(stated);
+    }
+    return round2(summed);
+  };
+  const totals = {
+    orderQty: sumNullable(styles.map((s) => s.orderQty)),
+    seaQty: totalSea,
+    airQty: styles.reduce((a, s) => a + s.airQty, 0),
+    cartons: sumNullable(styles.map((s) => s.cartons)),
+    cbm: preferInvoice(sumNullable(styles.map((s) => s.cbm)), invoiceCbm),
+    netWeight: preferInvoice(
+      sumNullable(styles.map((s) => s.netWeight)),
+      invoiceNet,
+    ),
+    grossWeight: preferInvoice(
+      sumNullable(styles.map((s) => s.grossWeight)),
+      invoiceGross,
+    ),
+  };
+
+  const debugText = styles
+    .map((s) => `${s.styleName}: ${s.result.debug?.text ?? "Parser: no debug"}`)
+    .join(" · ");
+
+  const summaryLines: string[] = [];
+  for (const s of styles) {
+    summaryLines.push(
+      `Style ${s.styleName} (sheet ${s.sheetName}): ${fmtVal(s.cartons, 0)} cartons / ${fmtVal(s.seaQty, 0)} pcs${s.airQty > 0 ? ` + ${fmtVal(s.airQty, 0)} air` : ""}, CBM ${fmtVal(s.cbm, 2)}, net ${fmtVal(s.netWeight, 2)} kg, gross ${fmtVal(s.grossWeight, 2)} kg.`,
+    );
+    for (const l of s.result.lines) {
+      summaryLines.push(`${l.ok ? "PASS" : "PROBLEM"}: [${s.styleName}] ${l.text}`);
+    }
+  }
+  if (styles.length > 1) {
+    summaryLines.push(
+      `TOTAL (${styles.length} styles): ${fmtVal(totals.cartons, 0)} cartons / ${fmtVal(totals.seaQty, 0)} pcs sea${totals.airQty > 0 ? ` + ${fmtVal(totals.airQty, 0)} air` : ""}, CBM ${fmtVal(totals.cbm, 2)}, net ${fmtVal(totals.netWeight, 2)} kg, gross ${fmtVal(totals.grossWeight, 2)} kg.`,
+    );
+  }
+  if (vgmGross != null && totalGross != null) {
+    summaryLines.push(
+      Math.abs(vgmGross - totalGross) <= 0.5
+        ? `PASS: VGM gross weight ${fmtVal(vgmGross, 2)} kg — matches the packing list gross weight ${fmtVal(totalGross, 2)} kg.`
+        : `PROBLEM: VGM gross weight ${fmtVal(vgmGross, 2)} kg does not match the packing list gross weight ${fmtVal(totalGross, 2)} kg.`,
+    );
+  }
+  for (const name of unreadableSheets) {
+    summaryLines.push(
+      `PROBLEM: Style sheet "${name}" could not be read — it is NOT checked.`,
+    );
+  }
+  for (const e of docErrors) summaryLines.push(`Document error: ${e}`);
+  if (docCheckNote) {
+    summaryLines.push(`Document check incomplete: ${docCheckNote}`);
+  } else if (docErrors.length === 0 && styles.length > 0) {
+    summaryLines.push("Document scan: no errors found.");
+  }
+
+  const correctionItems: string[] = [
+    ...docErrors,
+    ...styles.flatMap((s) =>
+      s.result.lines
+        .filter((l) => !l.ok)
+        .map((l) => `${s.styleName} — ${l.label}: ${l.text}`),
+    ),
+    ...unreadableSheets.map(
+      (n) => `Style sheet "${n}" could not be read — please resend a readable packing list for it.`,
+    ),
+    ...(docCheckNote
+      ? [
+          `Document check incomplete: ${docCheckNote} The file was not confirmed clean — please confirm the invoice, EXP and L/C details for this shipment.`,
+        ]
+      : []),
+  ];
+  const correctionParagraph =
+    correctionItems.length > 0
+      ? [
+          "Also, please correct the following in the packing list file and resend it:",
+          ...correctionItems.map((e) => `- ${e}`),
+        ].join("\n")
+      : null;
+
+  return {
+    styles,
+    unreadableSheets,
+    allSheetNames: wb.SheetNames,
+    docErrors,
+    docCheckNote,
+    totals,
+    debugText,
+    summaryText: summaryLines.join("\n"),
+    correctionParagraph,
+    vgmGross,
+    invoiceQty,
   };
 }
 

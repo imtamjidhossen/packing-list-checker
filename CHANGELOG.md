@@ -5,6 +5,17 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Version 4 — multi-style (Build 2026-12-05 · v4 multi-style): every
+  style sheet in a workbook is now checked (Mahdeen 6 styles, RKG 8
+  styles), with per-style figures, previous-shipment quantities and
+  balances worked out by the app; document scan v2 compares invoice,
+  EXP and L/C details across sheets, compares VGM weights and flags
+  leftover sheets and outside-file formula links; the booking figures
+  can also come from an uploaded workbook, compared style by style;
+  container groups, air shipments (volumetric weight), inspection
+  fields, full backup export/import, a duplicate-invoice warning,
+  "changed since last version" lines, and batch checking of up to
+  five files.
 - Build 2026-12-05 · ranges v7: the app now shows a build stamp in the
   footer and a "Parser:" debug line in every confirm dialog. Fixed the
   last "carton ranges could not be read" cause — layouts saved by older
