@@ -12,7 +12,9 @@ export type CheckStatus =
   | "sent_factory"
   | "buyer_approved"
   | "booking_amended"
+  | "inspection_done"
   | "handed_over";
+export type InspectionResult = "not_yet" | "pass" | "fail" | "re_inspection";
 
 export interface CheckInput {
   poNumber: string;
@@ -40,6 +42,12 @@ export interface CheckInput {
   detailSummary: string;
   containerType: string;
   containerCount: number | null;
+  previousQty: number | null;
+  airQty: number | null;
+  containerGroup: string;
+  inspectionDate: string;
+  inspectionResult: InspectionResult;
+  styleBreakdown: string;
 }
 
 export interface StoredCheck extends CheckInput {
@@ -162,10 +170,19 @@ export const api = {
       id: number;
       poNumber: string;
       factory: string;
+      invoiceNo: string;
       verdict: Verdict;
       status: CheckStatus;
       version: number;
       cutOffDate: string;
+      containerGroup: string;
+      inspectionDate: string;
+      inspectionResult: InspectionResult;
+      finalShipQty: number | null;
+      finalCartons: number | null;
+      finalCbm: number | null;
+      finalNetWeight: number | null;
+      finalGrossWeight: number | null;
       statusChangedAt: string | null;
       createdAt: string;
     }[];
@@ -179,10 +196,19 @@ export const api = {
         id: c.id,
         poNumber: c.poNumber,
         factory: c.factory,
+        invoiceNo: c.invoiceNo,
         verdict: c.verdict,
         status: c.status,
         version: c.version,
         cutOffDate: c.cutOffDate,
+        containerGroup: c.containerGroup ?? "",
+        inspectionDate: c.inspectionDate ?? "",
+        inspectionResult: c.inspectionResult ?? "not_yet",
+        finalShipQty: c.finalShipQty,
+        finalCartons: c.finalCartons,
+        finalCbm: c.finalCbm,
+        finalNetWeight: c.finalNetWeight,
+        finalGrossWeight: c.finalGrossWeight,
         statusChangedAt: c.statusChangedAt,
         createdAt: c.createdAt,
       }));
@@ -289,6 +315,165 @@ export const api = {
         (l) => l.factory !== args.factory,
       ),
     );
+    return { ok: true };
+  },
+
+  async findByInvoice(args: { invoiceNo: string }): Promise<{
+    matches: {
+      id: number;
+      poNumber: string;
+      factory: string;
+      createdAt: string;
+    }[];
+  }> {
+    const matches = loadChecks()
+      .filter((c) => c.invoiceNo === args.invoiceNo)
+      .sort((a, b) => b.id - a.id)
+      .slice(0, 20)
+      .map((c) => ({
+        id: c.id,
+        poNumber: c.poNumber,
+        factory: c.factory,
+        createdAt: c.createdAt,
+      }));
+    return { matches };
+  },
+
+  async listCheckVersions(args: { poNumber: string }): Promise<{
+    checks: StoredCheck[];
+  }> {
+    const checks = loadChecks()
+      .filter((c) => c.poNumber === args.poNumber)
+      .sort((a, b) => b.id - a.id)
+      .slice(0, 20);
+    return { checks };
+  },
+
+  async exportBackup(_args?: Record<string, never>): Promise<{
+    exportedAt: string;
+    checksJson: string;
+    settingsJson: string;
+    layoutsJson: string;
+    checkCount: number;
+    layoutCount: number;
+  }> {
+    const checks = loadChecks().slice().sort((a, b) => a.id - b.id);
+    const settings = loadSettings();
+    const layouts = read<LayoutRow[]>(LAYOUTS_KEY, []);
+    return {
+      exportedAt: new Date().toISOString(),
+      checksJson: JSON.stringify(checks),
+      settingsJson: JSON.stringify(
+        Object.entries(settings).map(([key, value]) => ({ key, value })),
+      ),
+      layoutsJson: JSON.stringify(layouts),
+      checkCount: checks.length,
+      layoutCount: layouts.length,
+    };
+  },
+
+  async importBackup(args: {
+    checksJson: string;
+    settingsJson: string;
+    layoutsJson: string;
+  }): Promise<{
+    restoredChecks: number;
+    restoredSettings: number;
+    restoredLayouts: number;
+  }> {
+    const parseArr = (s: string): unknown[] => {
+      try {
+        const p: unknown = JSON.parse(s);
+        return Array.isArray(p) ? p : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const checks = loadChecks();
+    const existingKeys = new Set(
+      checks.map((c) => `${c.poNumber}|${c.createdAt}`),
+    );
+    let restoredChecks = 0;
+    for (const raw of parseArr(args.checksJson)) {
+      if (!raw || typeof raw !== "object") continue;
+      const c = raw as Partial<StoredCheck>;
+      if (typeof c.poNumber !== "string" || typeof c.createdAt !== "string") {
+        continue;
+      }
+      const key = `${c.poNumber}|${c.createdAt}`;
+      if (existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      const { id: _oldId, ...rest } = c as StoredCheck;
+      checks.push({
+        ...(rest as StoredCheck),
+        id: nextId(),
+        status: c.status ?? "checked",
+        version: typeof c.version === "number" ? c.version : 1,
+        createdAt: c.createdAt,
+        statusChangedAt: c.statusChangedAt ?? null,
+      });
+      restoredChecks++;
+    }
+    if (restoredChecks > 0) saveChecks(checks);
+
+    let restoredSettings = 0;
+    for (const raw of parseArr(args.settingsJson)) {
+      if (!raw || typeof raw !== "object") continue;
+      const rec = raw as Record<string, unknown>;
+      if (typeof rec.key !== "string" || typeof rec.value !== "string") {
+        continue;
+      }
+      saveSetting(rec.key, rec.value);
+      restoredSettings++;
+    }
+
+    const layouts = read<LayoutRow[]>(LAYOUTS_KEY, []);
+    let restoredLayouts = 0;
+    for (const raw of parseArr(args.layoutsJson)) {
+      if (!raw || typeof raw !== "object") continue;
+      const rec = raw as Record<string, unknown>;
+      if (
+        typeof rec.factory !== "string" ||
+        typeof rec.layoutJson !== "string"
+      ) {
+        continue;
+      }
+      const row: LayoutRow = {
+        factory: rec.factory,
+        layoutJson: rec.layoutJson,
+        updatedAt: new Date().toISOString(),
+      };
+      const idx = layouts.findIndex((l) => l.factory === rec.factory);
+      if (idx === -1) layouts.push(row);
+      else layouts[idx] = row;
+      restoredLayouts++;
+    }
+    if (restoredLayouts > 0) write(LAYOUTS_KEY, layouts);
+
+    return { restoredChecks, restoredSettings, restoredLayouts };
+  },
+
+  async getV4Settings(_args?: Record<string, never>): Promise<{
+    volumetricFactor: string;
+    lastBackup: string;
+  }> {
+    const settings = loadSettings();
+    return {
+      volumetricFactor: settings["volumetric_factor"] ?? "",
+      lastBackup: settings["last_backup"] ?? "",
+    };
+  },
+
+  async saveVolumetricFactor(args: {
+    factor: number;
+  }): Promise<{ ok: true }> {
+    saveSetting("volumetric_factor", String(args.factor));
+    return { ok: true };
+  },
+
+  async saveLastBackup(args: { date: string }): Promise<{ ok: true }> {
+    saveSetting("last_backup", args.date);
     return { ok: true };
   },
 };

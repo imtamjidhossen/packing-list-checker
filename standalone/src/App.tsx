@@ -24,11 +24,13 @@ import {
   cutOffInfo,
   parseCapacities,
   readDetailFile,
+  readMultiStyleFile,
   workingDaysBetween,
   type ContainerCapacity,
   type ContainerTypeKey,
   type DetailResult,
   type FactoryLayout,
+  type MultiStyleResult,
 } from "./detailCheck";
 
 // Standalone build: the Space SDK's field-attribute helper and safe-area
@@ -47,12 +49,28 @@ const FIELDS: Record<string, Record<string, Record<string, unknown>>> =
 type SavedCheck = ApiResponse<typeof api, "getCheck">["check"];
 type HistoryItem = ApiResponse<typeof api, "listChecks">["checks"][number];
 type Verdict = "ok" | "tolerance" | "amend" | "hold" | "incomplete";
+
+// One row of a saved multi-style breakdown (stored as JSON with a check).
+interface StyleBreakdownRow {
+  styleName: string;
+  sheetName: string;
+  orderQty: number | null;
+  previousQty: number;
+  seaQty: number | null;
+  airQty: number;
+  cartons: number | null;
+  cbm: number | null;
+  netWeight: number | null;
+  grossWeight: number | null;
+}
 type CheckStatus =
   | "checked"
   | "sent_factory"
   | "buyer_approved"
   | "booking_amended"
+  | "inspection_done"
   | "handed_over";
+type InspectionResult = "not_yet" | "pass" | "fail" | "re_inspection";
 
 // ---------------------------------------------------------------------------
 // Types and field definitions
@@ -147,7 +165,15 @@ const STATUS_OPTIONS: { value: CheckStatus; label: string }[] = [
   { value: "sent_factory", label: "Sent to factory" },
   { value: "buyer_approved", label: "Buyer approved" },
   { value: "booking_amended", label: "Booking amended" },
+  { value: "inspection_done", label: "Inspection done" },
   { value: "handed_over", label: "Handed over" },
+];
+
+const INSPECTION_OPTIONS: { value: InspectionResult; label: string }[] = [
+  { value: "not_yet", label: "Not yet" },
+  { value: "pass", label: "Pass" },
+  { value: "fail", label: "Fail" },
+  { value: "re_inspection", label: "Re-inspection" },
 ];
 
 const VERDICT_LABELS: Record<Verdict, string> = {
@@ -204,7 +230,7 @@ const WIZARD_STEPS = [
 const SAVE_TIMEOUT_MS = 15000;
 // Build stamp shown in the footer — update this text on every build so
 // the deployed build can be identified from the page itself.
-const BUILD_STAMP = "Build 2026-12-05 · ranges v7";
+const BUILD_STAMP = "Build 2026-12-05 · v4 multi-style";
 
 type ThemeChoice = "light" | "dark" | "system";
 
@@ -562,6 +588,13 @@ function analyze(
   // (some style sheets were NOT checked): no balance may be computed
   // against the full order qty from partial figures.
   partialCheck = false,
+  // Version 4 partial shipments: quantities already shipped in earlier
+  // shipments, plus any AIR QTY in this shipment. The balance is
+  // always computed by the app as Order − Previous − This shipment
+  // (this shipment includes its air qty) — never copied from a sheet,
+  // because factories use opposite sign conventions for "balance".
+  previousQty = 0,
+  airQty = 0,
 ): Analysis {
   const issues: Issue[] = [];
   const incompleteReasons: string[] = [];
@@ -651,11 +684,13 @@ function analyze(
     }
   }
 
-  // ----- excess over order --------------------------------------------------
+  // ----- excess over order (cumulative, incl. previous + air) -------------
+  const cumulativeShip =
+    fShip != null ? previousQty + airQty + fShip : null;
   let excessPcs: number | null = null;
   let excessPct: number | null = null;
-  if (fShip != null && orderQtyNum != null && orderQtyNum > 0) {
-    excessPcs = fShip - orderQtyNum;
+  if (cumulativeShip != null && orderQtyNum != null && orderQtyNum > 0) {
+    excessPcs = cumulativeShip - orderQtyNum;
     excessPct = Math.round((excessPcs / orderQtyNum) * 10000) / 100;
   }
   const overOrder = excessPcs != null && excessPcs > 0;
@@ -664,7 +699,10 @@ function analyze(
 
   if (overOrder && excessPcs != null && excessPct != null) {
     issues.push({
-      text: `Final ship qty ${fmtVal(fShip, 0)} pcs is more than order qty ${fmtVal(orderQtyNum, 0)} pcs: excess +${fmtVal(excessPcs, 0)} pcs (${fmtPct(excessPct)}).`,
+      text:
+        previousQty > 0 || airQty > 0
+          ? `Cumulative ship qty ${fmtVal(cumulativeShip, 0)} pcs (previous ${fmtVal(previousQty, 0)} + this shipment ${fmtVal(fShip, 0)}${airQty > 0 ? ` + air ${fmtVal(airQty, 0)}` : ""}) is more than order qty ${fmtVal(orderQtyNum, 0)} pcs: cumulative excess +${fmtVal(excessPcs, 0)} pcs (${fmtPct(excessPct)}). Buyer approval required for the excess.`
+          : `Final ship qty ${fmtVal(fShip, 0)} pcs is more than order qty ${fmtVal(orderQtyNum, 0)} pcs: excess +${fmtVal(excessPcs, 0)} pcs (${fmtPct(excessPct)}).`,
       blocking: !withinTolerance,
     });
   }
@@ -702,8 +740,8 @@ function analyze(
   // confirmed until all styles are checked.
   let shortBalance = 0;
   let shortPct = 0;
-  if (!partialCheck && fShip != null && orderQtyNum != null && orderQtyNum > 0 && fShip < orderQtyNum) {
-    shortBalance = orderQtyNum - fShip;
+  if (!partialCheck && cumulativeShip != null && orderQtyNum != null && orderQtyNum > 0 && cumulativeShip < orderQtyNum) {
+    shortBalance = orderQtyNum - cumulativeShip;
     shortPct = Math.round((shortBalance / orderQtyNum) * 10000) / 100;
   }
   const shortBeyond = shortBalance > 0 && shortPct > tolerancePct;
@@ -1366,6 +1404,314 @@ function DetailConfirmDialog({
 }
 
 // ---------------------------------------------------------------------------
+// Version 4: multi-style confirm dialog — one section per detected
+// style sheet, each with its own parser debug line, grouped detail
+// lines, figures and previous-ship-qty input. On phones the sections
+// stack as cards. Nothing is filled until the user confirms.
+// ---------------------------------------------------------------------------
+
+function MultiConfirmDialog({
+  multi,
+  target,
+  typedOrderQty,
+  onConfirm,
+  onCancel,
+}: {
+  multi: MultiStyleResult;
+  target: "dummy" | "final";
+  typedOrderQty: string;
+  onConfirm: (
+    prevMap: Record<string, string>,
+    orderChoice: "typed" | "file",
+  ) => void;
+  onCancel: () => void;
+}) {
+  const [prevMap, setPrevMap] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const s of multi.styles) {
+      init[s.sheetName] = s.previousQty != null ? String(s.previousQty) : "0";
+    }
+    return init;
+  });
+  const [orderChoice, setOrderChoice] = useState<"typed" | "file">(() =>
+    typedOrderQty.trim() === "" ? "file" : "typed",
+  );
+  const typedOrderNum = parseNum(typedOrderQty);
+  const fileOrderNum = multi.totals.orderQty;
+  const orderDiffers =
+    fileOrderNum != null && fileOrderNum !== typedOrderNum;
+  const t = multi.totals;
+  const totalRows: { label: string; unit: string; value: number | null; decimals: 0 | 2 }[] = [
+    { label: "Ship qty (sea)", unit: "pcs", value: t.seaQty, decimals: 0 },
+    ...(t.airQty > 0
+      ? [{ label: "Air qty", unit: "pcs", value: t.airQty, decimals: 0 as const }]
+      : []),
+    { label: "Cartons", unit: "", value: t.cartons, decimals: 0 },
+    { label: "CBM", unit: "m³", value: t.cbm, decimals: 2 },
+    { label: "Net weight", unit: "kg", value: t.netWeight, decimals: 2 },
+    { label: "Gross weight", unit: "kg", value: t.grossWeight, decimals: 2 },
+  ];
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Multi-style packing list check results"
+    >
+      <div className="flex h-full w-full flex-col bg-[var(--surface)] shadow-[var(--shadow)] sm:h-auto sm:max-h-[88vh] sm:max-w-2xl sm:rounded-[var(--radius)]">
+        <div className="flex-1 overflow-y-auto p-5">
+          <h2 className="font-display text-lg font-bold text-[var(--text)]">
+            {target === "final" ? "Final" : "Dummy / Booking"} packing list —{" "}
+            {multi.styles.length} style{multi.styles.length === 1 ? "" : "s"} detected
+          </h2>
+          <p className="num mt-1 text-xs text-[var(--dim)]">{multi.debugText}</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            Every style sheet in the workbook was checked. Please read each
+            style, then choose. Nothing is guessed.
+          </p>
+          {multi.unreadableSheets.length > 0 ? (
+            <p
+              className="mt-2 rounded-xl border px-3 py-2 text-base font-bold text-[var(--text)]"
+              style={{ borderColor: "var(--danger-border)", backgroundColor: "var(--danger-bg)" }}
+              role="alert"
+            >
+              ⚠ Unreadable packing-list sheets (NOT checked):{" "}
+              {multi.unreadableSheets.join(", ")}
+            </p>
+          ) : null}
+          <div className="mt-3 flex flex-col gap-4">
+            {multi.styles.map((s) => {
+              const grouped = DETAIL_GROUPS.map((g) => ({
+                title: g.title,
+                lines: s.result.lines.filter((l) => g.labels.includes(l.label)),
+              })).filter((g) => g.lines.length > 0);
+              const groupedLabels = new Set(DETAIL_GROUPS.flatMap((g) => g.labels));
+              const other = s.result.lines.filter((l) => !groupedLabels.has(l.label));
+              if (other.length > 0) grouped.push({ title: "Other checks", lines: other });
+              const figRows: { label: string; value: string }[] = [
+                { label: "Order qty (from sheet)", value: s.orderQty != null ? `${fmtVal(s.orderQty, 0)} pcs` : "Not stated on sheet" },
+                { label: "Ship qty (sea)", value: s.seaQty != null ? `${fmtVal(s.seaQty, 0)} pcs` : "Not found" },
+                ...(s.airQty > 0
+                  ? [{ label: "Air qty", value: `${fmtVal(s.airQty, 0)} pcs` }]
+                  : []),
+                { label: "Cartons", value: s.cartons != null ? fmtVal(s.cartons, 0) : "Not found" },
+                { label: "CBM", value: s.cbm != null ? `${fmtVal(s.cbm, 2)} m³` : "Not found" },
+                { label: "Net weight", value: s.netWeight != null ? `${fmtVal(s.netWeight, 2)} kg` : "Not found" },
+                { label: "Gross weight", value: s.grossWeight != null ? `${fmtVal(s.grossWeight, 2)} kg` : "Not found" },
+              ];
+              return (
+                <section
+                  key={s.sheetName}
+                  className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
+                  aria-label={`Style ${s.styleName}`}
+                >
+                  <h3 className="font-display text-base font-extrabold text-[var(--text)]">
+                    {s.styleName}{" "}
+                    <span className="text-sm font-semibold text-[var(--dim)]">
+                      (sheet: {s.sheetName})
+                    </span>
+                  </h3>
+                  <p className="num mt-0.5 text-xs text-[var(--dim)]">
+                    {s.result.debug ? s.result.debug.text : "Parser: no debug"}
+                  </p>
+                  {grouped.map((g) => (
+                    <div key={g.title} className="mt-3">
+                      <p className="text-sm font-extrabold text-[var(--text)]">{g.title}</p>
+                      <ul className="mt-1 space-y-1.5">
+                        {g.lines.map((l) => (
+                          <li
+                            key={l.label}
+                            className="rounded-xl border px-3 py-2"
+                            style={{
+                              borderColor: l.ok ? "var(--ok-border)" : "var(--warn-border)",
+                              backgroundColor: l.ok ? "var(--ok-bg)" : "var(--warn-bg)",
+                            }}
+                          >
+                            <span className="text-sm font-bold text-[var(--text)]">
+                              {l.ok ? "✓ Pass" : "⚠ Problem"} — {l.label}
+                            </span>
+                            <span className="block text-sm text-[var(--text)]">{l.text}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                  <table className="mt-3 w-full border-collapse text-left">
+                    <tbody>
+                      {figRows.map((r) => (
+                        <tr key={r.label} className="border-b border-[var(--hairline)] last:border-b-0">
+                          <th scope="row" className="py-1.5 pr-2 text-sm font-semibold text-[var(--text)]">
+                            {r.label}
+                          </th>
+                          <td className="num py-1.5 text-right text-base text-[var(--text)]">{r.value}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div className="mt-2">
+                    <BiLabel
+                      htmlFor={`prev-${s.sheetName}`}
+                      en={`Previous ship qty — ${s.styleName} (pcs)`}
+                      bn="আগের শিপমেন্ট (পিস)"
+                    />
+                    <input
+                      id={`prev-${s.sheetName}`}
+                      type="number"
+                      inputMode="decimal"
+                      step="1"
+                      min={0}
+                      value={prevMap[s.sheetName] ?? "0"}
+                      onChange={(e) =>
+                        setPrevMap((m) => ({ ...m, [s.sheetName]: e.target.value }))
+                      }
+                      className="w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base text-[var(--text)]"
+                      aria-label={`Previous ship qty for ${s.styleName}`}
+                    />
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+          <div className="mt-4">
+            <p className="flex items-baseline justify-between gap-2 text-base font-extrabold text-[var(--text)]">
+              Document errors (all sheets)
+              <span
+                className="text-xs font-bold"
+                style={{ color: multi.docErrors.length > 0 || multi.docCheckNote ? "var(--danger)" : "var(--ok)" }}
+              >
+                {multi.docErrors.length === 0 && !multi.docCheckNote
+                  ? "0 problems"
+                  : `${multi.docErrors.length + (multi.docCheckNote ? 1 : 0)} problem(s)`}
+              </span>
+            </p>
+            {multi.docErrors.length > 0 ? (
+              <div
+                className="mt-1.5 rounded-xl border px-3 py-2"
+                style={{ borderColor: "var(--danger-border)", backgroundColor: "var(--danger-bg)" }}
+              >
+                <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--text)]">
+                  {multi.docErrors.map((e) => (
+                    <li key={e}>{e}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {multi.docCheckNote ? (
+              <p
+                className="mt-2 rounded-xl border px-3 py-2 text-base font-semibold text-[var(--text)]"
+                style={{ borderColor: "var(--warn-border)", backgroundColor: "var(--warn-bg)" }}
+              >
+                ⚠ Document check incomplete: {multi.docCheckNote} The file was
+                not confirmed clean.
+              </p>
+            ) : null}
+            {multi.docErrors.length === 0 && !multi.docCheckNote ? (
+              <p className="mt-1.5 text-base font-semibold" style={{ color: "var(--ok)" }}>
+                ✓ No document errors found.
+              </p>
+            ) : null}
+            {multi.vgmGross != null ? (
+              <p className="mt-1.5 text-sm text-[var(--text)]">
+                VGM gross weight: {fmtVal(multi.vgmGross, 2)} kg (compared with
+                the packing list gross weight above).
+              </p>
+            ) : null}
+          </div>
+          <div className="mt-4">
+            <p className="text-base font-extrabold text-[var(--text)]">
+              Shipment totals that will fill the {target === "final" ? "Final" : "Dummy / Booking"} figures
+            </p>
+            <table className="mt-1.5 w-full border-collapse text-left">
+              <tbody>
+                {totalRows.map((r) => (
+                  <tr key={r.label} className="border-b border-[var(--hairline)] last:border-b-0">
+                    <th scope="row" className="py-1.5 pr-2 text-sm font-semibold text-[var(--text)]">
+                      {r.label}
+                      {r.unit ? <span className="font-normal text-[var(--dim)]"> ({r.unit})</span> : null}
+                    </th>
+                    <td className="num py-1.5 text-right text-base text-[var(--text)]">
+                      {r.value != null ? (
+                        fmtVal(r.value, r.decimals)
+                      ) : (
+                        <span className="font-semibold text-[var(--danger)]">
+                          Not found — typed value kept
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {orderDiffers ? (
+            <div
+              className="mt-4 rounded-xl border px-3 py-2"
+              style={{ borderColor: "var(--warn-border)", backgroundColor: "var(--warn-bg)" }}
+            >
+              <p className="text-base font-bold text-[var(--text)]">
+                Order qty: the styles&apos; sheets total {fmtVal(fileOrderNum, 0)} — you
+                typed {typedOrderNum != null ? fmtVal(typedOrderNum, 0) : "nothing"}.
+                Which order qty should be kept?
+              </p>
+              <div role="radiogroup" aria-label="Which order qty to keep" className="mt-2 flex flex-col gap-2">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={orderChoice === "typed"}
+                  onClick={() => setOrderChoice("typed")}
+                  className="min-h-[48px] rounded-[10px] border px-3 py-2 text-left text-base font-semibold"
+                  style={{
+                    borderColor: orderChoice === "typed" ? "var(--accent)" : "var(--border)",
+                    backgroundColor: orderChoice === "typed" ? "var(--accent-tint)" : "var(--surface)",
+                    color: "var(--text)",
+                  }}
+                >
+                  {orderChoice === "typed" ? "✓ " : ""}Keep my typed order qty:{" "}
+                  {typedOrderNum != null ? fmtVal(typedOrderNum, 0) : "blank"}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={orderChoice === "file"}
+                  onClick={() => setOrderChoice("file")}
+                  className="min-h-[48px] rounded-[10px] border px-3 py-2 text-left text-base font-semibold"
+                  style={{
+                    borderColor: orderChoice === "file" ? "var(--accent)" : "var(--border)",
+                    backgroundColor: orderChoice === "file" ? "var(--accent-tint)" : "var(--surface)",
+                    color: "var(--text)",
+                  }}
+                >
+                  {orderChoice === "file" ? "✓ " : ""}Use the file order qty total:{" "}
+                  {fmtVal(fileOrderNum, 0)}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+        <div className="border-t border-[var(--border)] bg-[var(--surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => onConfirm(prevMap, orderChoice)}
+              className="btn-primary min-h-[52px] rounded-[10px] px-5 py-3 text-lg font-bold"
+            >
+              Use these figures
+            </button>
+            <button
+              type="button"
+              onClick={onCancel}
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+            >
+              Cancel — keep my typed figures
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Draft autosave (this device)
 // ---------------------------------------------------------------------------
 
@@ -1384,6 +1730,12 @@ interface DraftState {
   tolerancePct: string;
   dummy: FigureSet;
   fin: FigureSet;
+  // Version 4 fields (optional so older saved drafts still load).
+  previousQty?: string;
+  airQty?: string;
+  containerGroup?: string;
+  inspectionDate?: string;
+  inspectionResult?: InspectionResult;
 }
 
 function loadDraft(): DraftState | null {
@@ -1418,6 +1770,15 @@ function loadDraft(): DraftState | null {
       tolerancePct: str(p.tolerancePct) || "0",
       dummy: set(p.dummy),
       fin: set(p.fin),
+      previousQty: str(p.previousQty) || "0",
+      airQty: str(p.airQty),
+      containerGroup: str(p.containerGroup),
+      inspectionDate: str(p.inspectionDate),
+      inspectionResult: (["not_yet", "pass", "fail", "re_inspection"].includes(
+        str(p.inspectionResult),
+      )
+        ? str(p.inspectionResult)
+        : "not_yet") as InspectionResult,
     };
   } catch {
     return null;
@@ -1510,6 +1871,45 @@ export function App() {
     Record<ContainerTypeKey, ContainerCapacity> | null
   >(null);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+  // ----- Version 4 state ------------------------------------------------------
+  const [previousQty, setPreviousQty] = useState(draft?.previousQty ?? "0");
+  const [airQty, setAirQty] = useState(draft?.airQty ?? "");
+  const [containerGroup, setContainerGroup] = useState(draft?.containerGroup ?? "");
+  const [inspectionDate, setInspectionDate] = useState(draft?.inspectionDate ?? "");
+  const [inspectionResult, setInspectionResult] = useState<InspectionResult>(
+    draft?.inspectionResult ?? "not_yet",
+  );
+  const [activeMulti, setActiveMulti] = useState<MultiStyleResult | null>(null);
+  const [dummyMulti, setDummyMulti] = useState<MultiStyleResult | null>(null);
+  const [stylePrevious, setStylePrevious] = useState<Record<string, string>>({});
+  const [pendingMulti, setPendingMulti] = useState<{
+    multi: MultiStyleResult;
+    source: string;
+    target: "dummy" | "final";
+    batchIndex?: number;
+  } | null>(null);
+  const [loadedBreakdown, setLoadedBreakdown] = useState<StyleBreakdownRow[]>([]);
+  const [versionCompare, setVersionCompare] = useState<string[]>([]);
+  const [invoiceDup, setInvoiceDup] = useState<
+    ApiResponse<typeof api, "findByInvoice">["matches"] | null
+  >(null);
+  const [historyGroup, setHistoryGroup] = useState<string>("all");
+  const [groupFitType, setGroupFitType] = useState<string>("40HQ");
+  const [groupFitCount, setGroupFitCount] = useState("1");
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+  const [pendingBackupImport, setPendingBackupImport] = useState<{
+    checksJson: string;
+    settingsJson: string;
+    layoutsJson: string;
+    checkCount: number;
+    layoutCount: number;
+    exportedAt: string;
+  } | null>(null);
+  const [batchQueue, setBatchQueue] = useState<File[]>([]);
+  const [batchResults, setBatchResults] = useState<
+    { name: string; verdict: string; id: number | null; note: string }[]
+  >([]);
+  const [volumetricDraft, setVolumetricDraft] = useState("");
 
   const resultsRef = useRef<HTMLDivElement>(null);
 
@@ -1522,8 +1922,25 @@ export function App() {
   // (this session's result, or a saved check's multi-sheet summary):
   // the balance sentence is shown instead of any computed balance.
   const stylesUnchecked =
+    (activeMulti?.unreadableSheets.length ?? 0) > 0 ||
     (detailResult?.uncheckedSheets.length ?? 0) > 0 ||
     /^This file has \d+ style sheets:/m.test(savedDetailSummary);
+
+  // Total previous-shipped qty: the per-style values when a multi-style
+  // file was confirmed, otherwise the single typed field.
+  const previousTotal = useMemo(() => {
+    if (activeMulti) {
+      return activeMulti.styles.reduce(
+        (a, s) => a + (parseNum(stylePrevious[s.sheetName] ?? "") ?? s.previousQty ?? 0),
+        0,
+      );
+    }
+    return parseNum(previousQty) ?? 0;
+  }, [activeMulti, stylePrevious, previousQty]);
+  const airTotal = useMemo(() => {
+    if (activeMulti) return activeMulti.totals.airQty;
+    return parseNum(airQty) ?? 0;
+  }, [activeMulti, airQty]);
 
   const analysis = useMemo(
     () =>
@@ -1535,14 +1952,129 @@ export function App() {
         dummy,
         fin,
         stylesUnchecked,
+        previousTotal,
+        airTotal,
       ),
-    [poNumber, factory, orderQty, toleranceNum, dummy, fin, stylesUnchecked],
+    [
+      poNumber, factory, orderQty, toleranceNum, dummy, fin, stylesUnchecked,
+      previousTotal, airTotal,
+    ],
   );
+
+  // ----- Version 4: per-style calculations -----------------------------------
+  // Per-style rows for the result table: order, previous, this shipment
+  // (sea + air), cumulative, balance and excess/shortage %. The balance
+  // is always computed here (Order − Previous − This shipment), never
+  // copied from a sheet.
+  const styleCalcs = useMemo(() => {
+    interface CalcRow extends StyleBreakdownRow {
+      thisShip: number | null;
+      cumulative: number | null;
+      balance: number | null;
+      pct: number | null;
+      problems: string[];
+    }
+    const rows: CalcRow[] = [];
+    const mk = (
+      base: StyleBreakdownRow,
+      problems: string[],
+    ): CalcRow => {
+      const thisShip =
+        base.seaQty != null ? base.seaQty + base.airQty : null;
+      const cumulative =
+        thisShip != null ? base.previousQty + thisShip : null;
+      const balance =
+        base.orderQty != null && cumulative != null
+          ? base.orderQty - cumulative
+          : null;
+      const pct =
+        base.orderQty != null && base.orderQty > 0 && cumulative != null
+          ? Math.round(((cumulative - base.orderQty) / base.orderQty) * 10000) / 100
+          : null;
+      return { ...base, thisShip, cumulative, balance, pct, problems };
+    };
+    if (activeMulti) {
+      for (const s of activeMulti.styles) {
+        rows.push(
+          mk(
+            {
+              styleName: s.styleName,
+              sheetName: s.sheetName,
+              orderQty: s.orderQty,
+              previousQty:
+                parseNum(stylePrevious[s.sheetName] ?? "") ?? s.previousQty ?? 0,
+              seaQty: s.seaQty,
+              airQty: s.airQty,
+              cartons: s.cartons,
+              cbm: s.cbm,
+              netWeight: s.netWeight,
+              grossWeight: s.grossWeight,
+            },
+            s.result.lines
+              .filter((l) => !l.ok)
+              .map((l) => `${l.label}: ${l.text}`),
+          ),
+        );
+      }
+    } else {
+      for (const b of loadedBreakdown) rows.push(mk(b, []));
+    }
+    return rows;
+  }, [activeMulti, stylePrevious, loadedBreakdown]);
+
+  // Hold reasons driven by individual styles: the strictest style
+  // drives the overall verdict — a problem style is never averaged away.
+  const multiHoldReasons = useMemo(() => {
+    const out: string[] = [];
+    if (!activeMulti) return out;
+    for (const name of activeMulti.unreadableSheets) {
+      out.push(`Style sheet "${name}" could not be read — it is NOT checked.`);
+    }
+    for (const r of styleCalcs) {
+      for (const p of r.problems) {
+        out.push(`Style ${r.styleName} detail check problem — ${p}`);
+      }
+      if (r.orderQty == null) {
+        out.push(
+          `Style ${r.styleName}: order qty not stated on the sheet — its balance cannot be confirmed.`,
+        );
+      } else if (r.pct != null && r.pct > toleranceNum) {
+        out.push(
+          `Style ${r.styleName}: cumulative excess +${fmtVal((r.cumulative ?? 0) - r.orderQty, 0)} pcs (${fmtPct(r.pct)}) — buyer approval required.`,
+        );
+      } else if (
+        r.pct != null &&
+        r.pct < 0 &&
+        Math.abs(r.pct) > toleranceNum &&
+        r.balance != null
+      ) {
+        out.push(
+          `Short shipment — buyer confirmation required: Style ${r.styleName} balance remaining ${fmtVal(r.balance, 0)} pcs.`,
+        );
+      }
+    }
+    return out;
+  }, [activeMulti, styleCalcs, toleranceNum]);
 
   // ----- detail-check status --------------------------------------------------
   // What the detail check / document scan found, whether it came from a
   // file confirmed in this session or from a saved check's summary.
   const detailStatus = useMemo(() => {
+    if (activeMulti) {
+      return {
+        ran: true,
+        problems: styleCalcs.flatMap((r) =>
+          r.problems.map((p) => `${r.styleName}: ${p}`),
+        ),
+        docErrors: activeMulti.docErrors,
+        docIncomplete: activeMulti.docCheckNote,
+        unchecked: activeMulti.unreadableSheets,
+        multiSheetNote:
+          activeMulti.unreadableSheets.length > 0
+            ? `Unreadable style sheets NOT checked: ${activeMulti.unreadableSheets.join(", ")}.`
+            : null,
+      };
+    }
     if (detailResult) {
       return {
         ran: true,
@@ -1587,7 +2119,7 @@ export function App() {
       unchecked: [] as string[],
       multiSheetNote: null as string | null,
     };
-  }, [detailResult, savedDetailSummary]);
+  }, [activeMulti, styleCalcs, detailResult, savedDetailSummary]);
 
   // ----- effective verdict ------------------------------------------------------
   // Priority order: (i) a detail-check Problem, a detail check that was
@@ -1613,6 +2145,13 @@ export function App() {
     }
     for (const p of detailStatus.problems) {
       holdReasons.push(`Detail check problem — ${p}`);
+    }
+    // Version 4: per-style hold reasons (excess / shortage per style,
+    // missing style order qty, unreadable sheets). Style detail
+    // problems are already listed above via detailStatus.problems.
+    for (const r of multiHoldReasons) {
+      if (r.includes("detail check problem")) continue;
+      if (!holdReasons.includes(r)) holdReasons.push(r);
     }
     if (detailStatus.unchecked.length > 0) {
       holdReasons.push(
@@ -1689,9 +2228,10 @@ export function App() {
       detailStatus.docErrors.length > 0 ||
       detailStatus.problems.length > 0 ||
       detailStatus.docIncomplete != null ||
-      detailStatus.unchecked.length > 0;
+      detailStatus.unchecked.length > 0 ||
+      multiHoldReasons.length > 0;
     return { verdict, reasons, reasonLine, shortHeading, correctionPending };
-  }, [analysis, detailStatus]);
+  }, [analysis, detailStatus, multiHoldReasons]);
 
   // Autosave the typed inputs on this device.
   useEffect(() => {
@@ -1711,6 +2251,11 @@ export function App() {
         tolerancePct,
         dummy,
         fin,
+        previousQty,
+        airQty,
+        containerGroup,
+        inspectionDate,
+        inspectionResult,
       };
       window.localStorage.setItem(DRAFT_KEY, JSON.stringify(state));
     } catch {
@@ -1719,7 +2264,7 @@ export function App() {
   }, [
     poNumber, factory, buyer, style, invoiceNo, container, containerType,
     containerCount, shipmentMode, cutOffDate, orderQty, tolerancePct, dummy,
-    fin,
+    fin, previousQty, airQty, containerGroup, inspectionDate, inspectionResult,
   ]);
 
   // Theme: apply the saved choice to <html data-theme> (the inline script
@@ -1788,9 +2333,32 @@ export function App() {
             "Detail check passed and the document scan found no errors.",
           ]
         : effective.reasons,
-    detailSummary: detailResult?.summaryText ?? savedDetailSummary,
+    detailSummary:
+      activeMulti?.summaryText ?? detailResult?.summaryText ?? savedDetailSummary,
     containerType,
     containerCount: parseNum(containerCount),
+    previousQty: previousTotal > 0 ? previousTotal : null,
+    airQty: airTotal > 0 ? airTotal : null,
+    containerGroup: containerGroup.trim(),
+    inspectionDate,
+    inspectionResult,
+    styleBreakdown:
+      styleCalcs.length > 0
+        ? JSON.stringify(
+            styleCalcs.map((r) => ({
+              styleName: r.styleName,
+              sheetName: r.sheetName,
+              orderQty: r.orderQty,
+              previousQty: r.previousQty,
+              seaQty: r.seaQty,
+              airQty: r.airQty,
+              cartons: r.cartons,
+              cbm: r.cbm,
+              netWeight: r.netWeight,
+              grossWeight: r.grossWeight,
+            })),
+          )
+        : "",
   });
 
   const armSaveTimeout = () => {
@@ -1860,8 +2428,28 @@ export function App() {
     },
   });
 
+  const invoiceDupMutation = useMutation({
+    mutationFn: (inv: string) => api.findByInvoice({ invoiceNo: inv }),
+    onSuccess: (res) => {
+      const others = res.matches.filter(
+        (m) => m.poNumber !== poNumber.trim(),
+      );
+      if (others.length > 0) {
+        setInvoiceDup(others);
+      } else {
+        findMutation.mutate(poNumber.trim());
+      }
+    },
+    onError: () => {
+      findMutation.mutate(poNumber.trim());
+    },
+  });
+
   const saving =
-    findMutation.isPending || saveMutation.isPending || updateMutation.isPending;
+    invoiceDupMutation.isPending ||
+    findMutation.isPending ||
+    saveMutation.isPending ||
+    updateMutation.isPending;
 
   const handleSave = () => {
     if (poNumber.trim() === "") {
@@ -1879,6 +2467,16 @@ export function App() {
       buyer: buyer.trim() || "Payperwear",
       tolerancePct: toleranceNum,
     });
+    // Duplicate-invoice guard: the same invoice number under a
+    // different PO warns before anything is saved. A blank invoice
+    // number skips the guard and goes straight to the PO check.
+    const inv = invoiceNo.trim();
+    if (inv) invoiceDupMutation.mutate(inv);
+    else findMutation.mutate(poNumber.trim());
+  };
+
+  const handleSaveAnywayAfterInvoiceDup = () => {
+    setInvoiceDup(null);
     findMutation.mutate(poNumber.trim());
   };
 
@@ -1892,6 +2490,78 @@ export function App() {
     setDupChoices(null);
     armSaveTimeout();
     updateMutation.mutate({ id, ...buildPayload() });
+  };
+
+  const parseBreakdown = (json: string): StyleBreakdownRow[] => {
+    try {
+      const parsed: unknown = JSON.parse(json || "[]");
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((r): r is Record<string, unknown> => !!r && typeof r === "object")
+        .map((r) => ({
+          styleName: typeof r.styleName === "string" ? r.styleName : "",
+          sheetName: typeof r.sheetName === "string" ? r.sheetName : "",
+          orderQty: typeof r.orderQty === "number" ? r.orderQty : null,
+          previousQty: typeof r.previousQty === "number" ? r.previousQty : 0,
+          seaQty: typeof r.seaQty === "number" ? r.seaQty : null,
+          airQty: typeof r.airQty === "number" ? r.airQty : 0,
+          cartons: typeof r.cartons === "number" ? r.cartons : null,
+          cbm: typeof r.cbm === "number" ? r.cbm : null,
+          netWeight: typeof r.netWeight === "number" ? r.netWeight : null,
+          grossWeight: typeof r.grossWeight === "number" ? r.grossWeight : null,
+        }));
+    } catch {
+      return [];
+    }
+  };
+
+  // Version compare: when a re-checked PO is reopened, show what
+  // changed since the previous saved version (figures + verdict).
+  const loadVersionCompare = async (
+    loaded: NonNullable<ApiResponse<typeof api, "getCheck">["check"]>,
+  ) => {
+    try {
+      const res = await api.listCheckVersions({ poNumber: loaded.poNumber });
+      const versions = res.checks;
+      const idx = versions.findIndex((v) => v.id === loaded.id);
+      const prev = idx >= 0 ? versions[idx + 1] : undefined;
+      if (!prev) {
+        setVersionCompare([]);
+        return;
+      }
+      const lines: string[] = [];
+      const cmp = (
+        label: string,
+        a: number | null,
+        b: number | null,
+        decimals: 0 | 2,
+      ) => {
+        if (a !== b) {
+          lines.push(
+            `${label}: ${fmtVal(b, decimals)} → ${fmtVal(a, decimals)} (changed since last version)`,
+          );
+        }
+      };
+      cmp("Order qty", loaded.orderQty, prev.orderQty, 0);
+      cmp("Final ship qty", loaded.finalShipQty, prev.finalShipQty, 0);
+      cmp("Final cartons", loaded.finalCartons, prev.finalCartons, 0);
+      cmp("Final CBM", loaded.finalCbm, prev.finalCbm, 2);
+      cmp("Final net weight", loaded.finalNetWeight, prev.finalNetWeight, 2);
+      cmp("Final gross weight", loaded.finalGrossWeight, prev.finalGrossWeight, 2);
+      cmp("Dummy ship qty", loaded.dummyShipQty, prev.dummyShipQty, 0);
+      if (loaded.verdict !== prev.verdict) {
+        lines.push(
+          `Verdict: ${VERDICT_LABELS[prev.verdict]} → ${VERDICT_LABELS[loaded.verdict]} (changed since last version)`,
+        );
+      }
+      setVersionCompare(
+        lines.length > 0
+          ? lines
+          : ["No figure or verdict changes since the last version."],
+      );
+    } catch {
+      setVersionCompare([]);
+    }
   };
 
   const loadMutation = useMutation({
@@ -1930,6 +2600,17 @@ export function App() {
       setLayoutNotice(null);
       setLoadedId(c.id);
       setDetailResult(null);
+      setActiveMulti(null);
+      setDummyMulti(null);
+      setStylePrevious({});
+      setPreviousQty(c.previousQty != null ? String(c.previousQty) : "0");
+      setAirQty(c.airQty != null ? String(c.airQty) : "");
+      setContainerGroup(c.containerGroup ?? "");
+      setInspectionDate(c.inspectionDate ?? "");
+      setInspectionResult((c.inspectionResult ?? "not_yet") as InspectionResult);
+      setLoadedBreakdown(parseBreakdown(c.styleBreakdown ?? ""));
+      setVersionCompare([]);
+      void loadVersionCompare(c);
       setSavedDetailSummary(c.detailSummary ?? "");
       setContainerType(c.containerType ?? "");
       setContainerCount(c.containerCount != null ? String(c.containerCount) : "");
@@ -1985,6 +2666,22 @@ export function App() {
   const appSettings = useQuery({
     queryKey: ["appSettings"],
     queryFn: () => api.getAppSettings({}),
+  });
+  const v4Settings = useQuery({
+    queryKey: ["v4Settings"],
+    queryFn: () => api.getV4Settings({}),
+  });
+  const volumetricMutation = useMutation({
+    mutationFn: (factor: number) => api.saveVolumetricFactor({ factor }),
+    onSuccess: () => {
+      setSettingsMsg("Air volumetric factor saved.");
+      void queryClient.invalidateQueries({ queryKey: ["v4Settings"] });
+    },
+    onError: (err) => {
+      setSettingsMsg(
+        err instanceof Error ? err.message : "Could not save the factor.",
+      );
+    },
   });
   const layoutsQuery = useQuery({
     queryKey: ["factoryLayouts"],
@@ -2142,15 +2839,114 @@ export function App() {
     }
     lines.push(`Shipment mode: ${shipmentMode}`);
     if (cutOffDate) lines.push(`Booking cut-off date: ${cutOffDate}`);
+    if (containerGroup.trim()) lines.push(`Container group: ${containerGroup.trim()}`);
+    if (inspectionDate || inspectionResult !== "not_yet") {
+      lines.push(
+        `Inspection: ${INSPECTION_OPTIONS.find((o) => o.value === inspectionResult)?.label ?? inspectionResult}${inspectionDate ? ` on ${inspectionDate}` : ""}`,
+      );
+    }
     lines.push(`Order qty: ${fmtVal(analysis.orderQtyNum, 0)} pcs`);
+    if (previousTotal > 0) {
+      lines.push(`Previous ship qty: ${fmtVal(previousTotal, 0)} pcs`);
+    }
+    if (airTotal > 0) lines.push(`Air qty: ${fmtVal(airTotal, 0)} pcs`);
     lines.push(excessLine);
     return lines;
-  }, [poNumber, factory, buyer, style, invoiceNo, container, containerType, containerCount, shipmentMode, cutOffDate, analysis, excessLine]);
+  }, [poNumber, factory, buyer, style, invoiceNo, container, containerType, containerCount, shipmentMode, cutOffDate, analysis, excessLine, containerGroup, inspectionDate, inspectionResult, previousTotal, airTotal]);
 
   const signOff = useMemo(() => {
     const name = signatureName(signature);
     return name ? `\nBest regards\n${name}` : "\nBest regards";
   }, [signature]);
+
+  // ----- Version 4 derived text: per-style tables, air, summaries ------------
+  const activeSummaryText =
+    activeMulti?.summaryText ?? detailResult?.summaryText ?? savedDetailSummary;
+  const activeCorrection =
+    activeMulti?.correctionParagraph ?? detailResult?.correctionParagraph ?? null;
+
+  const styleTableText = useMemo(() => {
+    if (styleCalcs.length === 0) return "";
+    const lines = [
+      "Per-style breakdown (Order | Previous | This shipment | Cumulative | Balance | Excess/Short %):",
+    ];
+    for (const r of styleCalcs) {
+      lines.push(
+        `${r.styleName}: ${fmtVal(r.orderQty, 0)} | ${fmtVal(r.previousQty, 0)} | ${fmtVal(r.thisShip, 0)} | ${fmtVal(r.cumulative, 0)} | ${fmtVal(r.balance, 0)} | ${r.pct == null ? "—" : fmtPct(r.pct)}`,
+      );
+    }
+    const tOrder = styleCalcs.reduce((a, r) => a + (r.orderQty ?? 0), 0);
+    const tPrev = styleCalcs.reduce((a, r) => a + r.previousQty, 0);
+    const tThis = styleCalcs.reduce((a, r) => a + (r.thisShip ?? 0), 0);
+    const tCum = styleCalcs.reduce((a, r) => a + (r.cumulative ?? 0), 0);
+    lines.push(
+      `TOTAL: ${fmtVal(tOrder, 0)} | ${fmtVal(tPrev, 0)} | ${fmtVal(tThis, 0)} | ${fmtVal(tCum, 0)} | ${fmtVal(tOrder - tCum, 0)} | —`,
+    );
+    return lines.join("\n");
+  }, [styleCalcs]);
+
+  // Per-style Dummy-vs-Final differences when both figure sets came
+  // from workbooks.
+  const styleDiffText = useMemo(() => {
+    if (!dummyMulti || !activeMulti) return "";
+    const lines: string[] = [];
+    for (const f of activeMulti.styles) {
+      const d = dummyMulti.styles.find((x) => x.styleName === f.styleName);
+      if (!d) {
+        lines.push(`${f.styleName}: no matching style in the booking workbook.`);
+        continue;
+      }
+      const parts: string[] = [];
+      const cmp = (
+        label: string,
+        dv: number | null,
+        fv: number | null,
+        decimals: 0 | 2,
+      ) => {
+        if (dv !== fv) {
+          parts.push(
+            `${label} ${fmtDiff((fv ?? 0) - (dv ?? 0), decimals)} (dummy ${fmtVal(dv, decimals)} → final ${fmtVal(fv, decimals)})`,
+          );
+        }
+      };
+      cmp("ship qty", d.seaQty, f.seaQty, 0);
+      cmp("cartons", d.cartons, f.cartons, 0);
+      cmp("CBM", d.cbm, f.cbm, 2);
+      cmp("net", d.netWeight, f.netWeight, 2);
+      cmp("gross", d.grossWeight, f.grossWeight, 2);
+      lines.push(
+        parts.length > 0
+          ? `${f.styleName}: differences — ${parts.join("; ")}`
+          : `${f.styleName}: all figures match the booking workbook (differences 0).`,
+      );
+    }
+    return lines.join("\n");
+  }, [dummyMulti, activeMulti]);
+
+  // Air mode: volumetric weight = CBM × factor (default 167 kg/CBM,
+  // editable in Settings). Warn when volumetric exceeds gross.
+  const volumetricFactor = useMemo(() => {
+    const saved = parseNum(v4Settings.data?.volumetricFactor ?? "");
+    return saved != null && saved > 0 ? saved : 167;
+  }, [v4Settings.data]);
+  const volumetric = useMemo(() => {
+    const cbm = parseNum(fin.cbm);
+    const gross = parseNum(fin.grossWeight);
+    if (cbm == null) return null;
+    const kg = Math.round(cbm * volumetricFactor * 100) / 100;
+    return {
+      kg,
+      exceeds: gross != null && kg > gross,
+      gross,
+    };
+  }, [fin.cbm, fin.grossWeight, volumetricFactor]);
+  const showAirWarning =
+    volumetric != null &&
+    volumetric.exceeds &&
+    (airTotal > 0 || shipmentMode !== "Sea");
+  const airWarningText = showAirWarning
+    ? `Air volumetric weight ${fmtVal(volumetric.kg, 2)} kg (CBM × ${volumetricFactor}) is more than the gross weight ${fmtVal(volumetric.gross, 2)} kg — air freight will be charged on the volumetric weight.`
+    : null;
 
   // ----- email drafts -----------------------------------------------------------
   const shortLine = useMemo(() => {
@@ -2177,6 +2973,9 @@ export function App() {
         ...headerLines,
         "",
         diffTableText,
+        ...(styleTableText ? ["", styleTableText] : []),
+        ...(styleDiffText ? ["", styleDiffText] : []),
+        ...(airWarningText ? ["", airWarningText] : []),
         "",
         "Thank you.",
         ...(shortLine ? ["", shortLine] : []),
@@ -2222,18 +3021,19 @@ export function App() {
       "",
       "Difference table (final vs booking):",
       diffTableText,
+      ...(styleTableText ? ["", styleTableText] : []),
+      ...(styleDiffText ? ["", styleDiffText] : []),
+      ...(airWarningText ? ["", airWarningText] : []),
       "",
       `Verdict: ${VERDICT_LABELS[effective.verdict]}`,
       ...(effective.reasonLine ? [effective.reasonLine] : []),
       ...(shortLine ? ["", shortLine] : []),
       "",
       "Handover will proceed after buyer approval of the final figures.",
-      ...(detailResult?.correctionParagraph
-        ? ["", detailResult.correctionParagraph]
-        : []),
+      ...(activeCorrection ? ["", activeCorrection] : []),
       signOff,
     ].join("\n");
-  }, [analysis, effective, shortLine, poNumber, factory, buyer, headerLines, diffTableText, signOff, detailResult]);
+  }, [analysis, effective, shortLine, poNumber, factory, buyer, headerLines, diffTableText, signOff, activeCorrection, styleTableText, styleDiffText, airWarningText]);
 
   const draftB = useMemo(() => {
     const po = poNumber.trim() || "—";
@@ -2262,6 +3062,9 @@ export function App() {
       "",
       "Difference table (final vs booking):",
       diffTableText,
+      ...(styleTableText ? ["", styleTableText] : []),
+      ...(styleDiffText ? ["", styleDiffText] : []),
+      ...(airWarningText ? ["", airWarningText] : []),
       "",
       `Verdict: ${VERDICT_LABELS[effective.verdict]}`,
       ...(effective.reasonLine ? [effective.reasonLine] : []),
@@ -2269,7 +3072,7 @@ export function App() {
       ...(shortLine ? ["", shortLine] : []),
       signOff,
     ].join("\n");
-  }, [analysis, effective, shortLine, poNumber, factory, headerLines, diffTableText, signOff]);
+  }, [analysis, effective, shortLine, poNumber, factory, headerLines, diffTableText, signOff, styleTableText, styleDiffText, airWarningText]);
 
   useEffect(() => {
     if (!emailAEdited) setEmailA(draftA);
@@ -2326,13 +3129,22 @@ export function App() {
       lines.push("", "CONTAINER FIT (typical capacity):");
       for (const l of fit.lines) lines.push(`- ${l}`);
     }
-    const detailText = detailResult?.summaryText ?? savedDetailSummary;
+    const detailText = activeSummaryText;
     if (detailText) {
       lines.push("", "DETAIL CHECK (packing list file):");
       for (const l of detailText.split("\n")) lines.push(`- ${l}`);
     }
+    if (styleTableText) {
+      lines.push("", "PER-STYLE BREAKDOWN:");
+      for (const l of styleTableText.split("\n")) lines.push(l);
+    }
+    if (styleDiffText) {
+      lines.push("", "PER-STYLE DIFFERENCES (booking workbook vs final workbook):");
+      for (const l of styleDiffText.split("\n")) lines.push(l);
+    }
+    if (airWarningText) lines.push("", `AIR: ${airWarningText}`);
     return lines.join("\n");
-  }, [analysis, effective, headerLines, diffTableText, fit, detailResult, savedDetailSummary]);
+  }, [analysis, effective, headerLines, diffTableText, fit, detailResult, savedDetailSummary, styleTableText, styleDiffText, airWarningText]);
 
   // ----- handlers ---------------------------------------------------------------
   const copyText = async (text: string, which: string) => {
@@ -2438,11 +3250,25 @@ export function App() {
         line("Container fit (typical capacity)", 12, true, 1);
         for (const l of fit.lines) line(`- ${l}`, 10.5, false, 0.5);
       }
-      const detailText = detailResult?.summaryText ?? savedDetailSummary;
+      const detailText = activeSummaryText;
       if (detailText) {
         y += 2;
         line("Detail check (packing list file)", 12, true, 1);
         for (const l of detailText.split("\n")) line(`- ${l}`, 10.5, false, 0.5);
+      }
+      if (styleTableText) {
+        y += 2;
+        line("Per-style breakdown", 12, true, 1);
+        for (const l of styleTableText.split("\n")) tableLine(l);
+      }
+      if (styleDiffText) {
+        y += 2;
+        line("Per-style differences (booking vs final workbook)", 12, true, 1);
+        for (const l of styleDiffText.split("\n")) line(`- ${l}`, 10.5, false, 0.5);
+      }
+      if (airWarningText) {
+        y += 2;
+        line(`Air: ${airWarningText}`, 10.5, false, 0.5);
       }
       doc.save(`packing-check-${poNumber.trim() || "po"}.pdf`);
     } catch {
@@ -2456,26 +3282,40 @@ export function App() {
 
   const handleUpload = async (target: "dummy" | "final", file: File) => {
     const lower = file.name.toLowerCase();
-    // A factory packing-list Excel file uploaded as the Final figures gets
-    // the full detail-row check in addition to the summary figures.
-    if (target === "final" && (lower.endsWith(".xls") || lower.endsWith(".xlsx"))) {
+    // Version 4: a factory packing-list Excel file — uploaded as the
+    // Final figures OR as the Dummy / Booking figures — gets the
+    // multi-style workbook check: every style sheet is detected and
+    // shown on the same per-style confirm screen. When no style sheet
+    // is recognised, the single-sheet detail dialog is the fallback.
+    if (lower.endsWith(".xls") || lower.endsWith(".xlsx")) {
       try {
-        const result = await readDetailFile(
-          file,
-          {
-            finalCartons: parseNum(fin.cartons),
-            finalShipQty: parseNum(fin.shipQty),
-            finalCbm: parseNum(fin.cbm),
-            invoiceNo: invoiceNo || null,
-            poNumber: poNumber || null,
-          },
-          savedLayoutForFactory,
-        );
-        setPendingDetail({ result, source: `file "${file.name}"` });
+        const current = {
+          finalCartons: parseNum(fin.cartons),
+          finalShipQty: parseNum(fin.shipQty),
+          finalCbm: parseNum(fin.cbm),
+          invoiceNo: invoiceNo || null,
+          poNumber: poNumber || null,
+        };
+        const multi = await readMultiStyleFile(file, current, savedLayoutForFactory);
+        if (multi.styles.length > 0) {
+          setPendingMulti({ multi, source: `file "${file.name}"`, target });
+          return;
+        }
+        if (target === "final") {
+          const result = await readDetailFile(file, current, savedLayoutForFactory);
+          setPendingDetail({ result, source: `file "${file.name}"` });
+          return;
+        }
+        setUploadMsgs((m) => ({
+          ...m,
+          dummy:
+            "No packing-list style sheets were recognised in this booking file — no figures were guessed. Please type the dummy figures by hand.",
+        }));
+        return;
       } catch {
         setUploadMsgs((m) => ({
           ...m,
-          final: "Could not read this file. Please try a .csv, .xlsx or .xls file.",
+          [target]: "Could not read this file. Please try a .csv, .xlsx or .xls file.",
         }));
       }
       return;
@@ -2555,6 +3395,9 @@ export function App() {
       }
       setChangeNotes(notes);
       setDetailResult(result);
+      setActiveMulti(null);
+      setLoadedBreakdown([]);
+      setStylePrevious({});
       setSavedDetailSummary("");
       // Remember this factory's layout for next time (the confirm screen
       // is still shown on every upload) — but only when the parse passed
@@ -2582,6 +3425,306 @@ export function App() {
       }));
     }
     setPendingDetail(null);
+  };
+
+  // ----- Version 4: multi-style confirm + batch check -------------------------
+  const confirmMulti = async (
+    prevMap: Record<string, string>,
+    orderChoice: "typed" | "file",
+  ) => {
+    if (!pendingMulti) return;
+    const { multi, target, batchIndex } = pendingMulti;
+    const t = multi.totals;
+    const totalsSet: FigureSet = {
+      shipQty: t.seaQty != null ? String(Math.round(t.seaQty)) : "",
+      cartons: t.cartons != null ? String(Math.round(t.cartons)) : "",
+      cbm: t.cbm != null ? t.cbm.toFixed(2) : "",
+      netWeight: t.netWeight != null ? String(t.netWeight) : "",
+      grossWeight: t.grossWeight != null ? String(t.grossWeight) : "",
+    };
+    const applySet = (
+      currentSet: FigureSet,
+      setHighlights: (
+        h: Partial<Record<FigureKey, { old: string; next: string }>>,
+      ) => void,
+    ): string[] => {
+      const notes: string[] = [];
+      const highlights: Partial<Record<FigureKey, { old: string; next: string }>> = {};
+      for (const def of FIELD_DEFS) {
+        const raw = totalsSet[def.key];
+        if (raw === "") continue;
+        const formatted = formatFigureValue(def, raw);
+        if (formatted !== currentSet[def.key]) {
+          highlights[def.key] = { old: currentSet[def.key], next: formatted };
+          notes.push(
+            `${def.label}: ${currentSet[def.key] === "" ? "blank" : fmtVal(parseNum(currentSet[def.key]), def.decimals)} → ${fmtVal(parseNum(formatted), def.decimals)} (from the file, ${multi.styles.length} style${multi.styles.length === 1 ? "" : "s"})`,
+          );
+        }
+      }
+      setHighlights(highlights);
+      return notes;
+    };
+
+    if (batchIndex != null) {
+      // Batch mode: save this file as its own History entry, record its
+      // verdict, then move to the next file in the queue.
+      const firstPo = multi.styles[0]?.result.poNumber ?? null;
+      const batchPo = (firstPo ?? poNumber).trim();
+      const batchFin: FigureSet = totalsSet;
+      const batchAnalysis = analyze(
+        batchPo,
+        factory,
+        orderChoice === "file" && t.orderQty != null
+          ? String(t.orderQty)
+          : orderQty,
+        toleranceNum,
+        dummy,
+        batchFin,
+        multi.unreadableSheets.length > 0,
+        multi.styles.reduce(
+          (a, s) => a + (parseNum(prevMap[s.sheetName] ?? "") ?? s.previousQty ?? 0),
+          0,
+        ),
+        t.airQty,
+      );
+      let batchVerdict: Verdict = batchAnalysis.verdict;
+      const hasProblems =
+        multi.styles.some((s) => s.result.lines.some((l) => !l.ok)) ||
+        multi.unreadableSheets.length > 0;
+      if (hasProblems || multi.docCheckNote) batchVerdict = "hold";
+      else if (multi.docErrors.length > 0) {
+        batchVerdict = batchAnalysis.anyChange ? "amend" : "hold";
+      }
+      let savedId: number | null = null;
+      let note = "";
+      if (batchPo === "") {
+        note = "No PO number found — not saved.";
+      } else {
+        try {
+          const res = await api.saveCheck({
+            poNumber: batchPo,
+            factory: factory.trim(),
+            buyer: buyer.trim(),
+            style: style.trim(),
+            invoiceNo: invoiceNo.trim(),
+            container: container.trim(),
+            shipmentMode,
+            cutOffDate,
+            tolerancePct: toleranceNum,
+            orderQty:
+              orderChoice === "file" && t.orderQty != null
+                ? t.orderQty
+                : batchAnalysis.orderQtyNum,
+            dummyShipQty: parseNum(dummy.shipQty),
+            dummyCartons: parseNum(dummy.cartons),
+            dummyCbm: parseNum(dummy.cbm),
+            dummyNetWeight: parseNum(dummy.netWeight),
+            dummyGrossWeight: parseNum(dummy.grossWeight),
+            finalShipQty: t.seaQty,
+            finalCartons: t.cartons,
+            finalCbm: t.cbm,
+            finalNetWeight: t.netWeight,
+            finalGrossWeight: t.grossWeight,
+            verdict: batchVerdict,
+            reasons: [
+              `Batch check of ${pendingMulti.source}: ${multi.styles.length} style(s), verdict ${VERDICT_LABELS[batchVerdict]}.`,
+            ],
+            detailSummary: multi.summaryText,
+            containerType,
+            containerCount: parseNum(containerCount),
+            previousQty: null,
+            airQty: t.airQty > 0 ? t.airQty : null,
+            containerGroup: containerGroup.trim(),
+            inspectionDate,
+            inspectionResult,
+            styleBreakdown: JSON.stringify(
+              multi.styles.map((s) => ({
+                styleName: s.styleName,
+                sheetName: s.sheetName,
+                orderQty: s.orderQty,
+                previousQty: parseNum(prevMap[s.sheetName] ?? "") ?? s.previousQty ?? 0,
+                seaQty: s.seaQty,
+                airQty: s.airQty,
+                cartons: s.cartons,
+                cbm: s.cbm,
+                netWeight: s.netWeight,
+                grossWeight: s.grossWeight,
+              })),
+            ),
+          });
+          savedId = res.id;
+          void queryClient.invalidateQueries({ queryKey: ["checks"] });
+        } catch {
+          note = "Could not save this file's check.";
+        }
+      }
+      setBatchResults((rs) => [
+        ...rs,
+        {
+          name: pendingMulti.source,
+          verdict: VERDICT_LABELS[batchVerdict],
+          id: savedId,
+          note,
+        },
+      ]);
+      setPendingMulti(null);
+      const nextIndex = batchIndex + 1;
+      const nextFile = batchQueue[nextIndex];
+      if (nextFile) {
+        void runBatchFile(nextFile, nextIndex, batchQueue);
+      } else {
+        setBatchQueue([]);
+      }
+      return;
+    }
+
+    if (target === "final") {
+      const notes = applySet(fin, setFinHighlights);
+      setFin({
+        shipQty: totalsSet.shipQty !== "" ? formatFigureValue(FIELD_DEFS[0] as FieldDef, totalsSet.shipQty) : fin.shipQty,
+        cartons: totalsSet.cartons !== "" ? formatFigureValue(FIELD_DEFS[1] as FieldDef, totalsSet.cartons) : fin.cartons,
+        cbm: totalsSet.cbm !== "" ? formatFigureValue(FIELD_DEFS[2] as FieldDef, totalsSet.cbm) : fin.cbm,
+        netWeight: totalsSet.netWeight !== "" ? formatFigureValue(FIELD_DEFS[3] as FieldDef, totalsSet.netWeight) : fin.netWeight,
+        grossWeight: totalsSet.grossWeight !== "" ? formatFigureValue(FIELD_DEFS[4] as FieldDef, totalsSet.grossWeight) : fin.grossWeight,
+      });
+      setStylePrevious(prevMap);
+      setActiveMulti(multi);
+      setDetailResult(null);
+      setSavedDetailSummary("");
+      setLoadedBreakdown([]);
+      if (t.orderQty != null && orderChoice === "file") {
+        const fileOrderStr = String(Math.round(t.orderQty));
+        if (fileOrderStr !== orderQty) {
+          setOrderQty(fileOrderStr);
+          setOrderHighlight({ old: orderQty, next: fileOrderStr });
+          notes.push(
+            `Order qty: ${orderQty === "" ? "blank" : fmtVal(parseNum(orderQty), 0)} → ${fmtVal(t.orderQty, 0)} (file total — you chose it in the dialog)`,
+          );
+        }
+      } else if (t.orderQty != null) {
+        notes.push(
+          `Order qty kept as you typed it: ${fmtVal(parseNum(orderQty), 0)} pcs (the styles' sheets total ${fmtVal(t.orderQty, 0)} pcs)`,
+        );
+      }
+      const firstPo = multi.styles[0]?.result.poNumber ?? null;
+      if (firstPo && firstPo.trim() !== poNumber.trim()) {
+        notes.push(
+          `PO number: ${poNumber.trim() === "" ? "blank" : poNumber.trim()} → ${firstPo.trim()} (from the file)`,
+        );
+        setPoNumber(firstPo);
+      }
+      setChangeNotes(notes);
+      // Layout memory: save the first style's layout for this factory,
+      // only when its totals check passed (same rule as v3/v7).
+      const firstStyle = multi.styles[0];
+      if (
+        firstStyle &&
+        firstStyle.result.layout &&
+        firstStyle.result.lines.some((l) => l.label === "Detail row totals" && l.ok)
+      ) {
+        setPendingLayout(firstStyle.result.layout);
+      }
+      setUploadMsgs((m) => ({
+        ...m,
+        final: `Final figures filled from the packing list file (${multi.styles.length} style${multi.styles.length === 1 ? "" : "s"} checked). Please check the numbers above.`,
+      }));
+    } else {
+      const notes = applySet(dummy, setDummyHighlights);
+      setDummy({
+        shipQty: totalsSet.shipQty !== "" ? formatFigureValue(FIELD_DEFS[0] as FieldDef, totalsSet.shipQty) : dummy.shipQty,
+        cartons: totalsSet.cartons !== "" ? formatFigureValue(FIELD_DEFS[1] as FieldDef, totalsSet.cartons) : dummy.cartons,
+        cbm: totalsSet.cbm !== "" ? formatFigureValue(FIELD_DEFS[2] as FieldDef, totalsSet.cbm) : dummy.cbm,
+        netWeight: totalsSet.netWeight !== "" ? formatFigureValue(FIELD_DEFS[3] as FieldDef, totalsSet.netWeight) : dummy.netWeight,
+        grossWeight: totalsSet.grossWeight !== "" ? formatFigureValue(FIELD_DEFS[4] as FieldDef, totalsSet.grossWeight) : dummy.grossWeight,
+      });
+      setDummyMulti(multi);
+      setChangeNotes(notes);
+      setUploadMsgs((m) => ({
+        ...m,
+        dummy: `Dummy / Booking figures filled from the booking workbook (${multi.styles.length} style${multi.styles.length === 1 ? "" : "s"} checked). Please check the numbers above.`,
+      }));
+    }
+    setPendingMulti(null);
+  };
+
+  const runBatchFile = async (file: File, index: number, list: File[]) => {
+    try {
+      const multi = await readMultiStyleFile(
+        file,
+        {
+          finalCartons: parseNum(fin.cartons),
+          finalShipQty: parseNum(fin.shipQty),
+          finalCbm: parseNum(fin.cbm),
+          invoiceNo: invoiceNo || null,
+          poNumber: poNumber || null,
+        },
+        savedLayoutForFactory,
+      );
+      if (multi.styles.length === 0) {
+        setBatchResults((rs) => [
+          ...rs,
+          {
+            name: `file "${file.name}"`,
+            verdict: "Not recognised",
+            id: null,
+            note: "No packing-list style sheets recognised — not saved.",
+          },
+        ]);
+        const nextFile = list[index + 1];
+        if (nextFile) void runBatchFile(nextFile, index + 1, list);
+        else setBatchQueue([]);
+        return;
+      }
+      setPendingMulti({
+        multi,
+        source: `file "${file.name}"`,
+        target: "final",
+        batchIndex: index,
+      });
+    } catch {
+      setBatchResults((rs) => [
+        ...rs,
+        {
+          name: `file "${file.name}"`,
+          verdict: "Could not read",
+          id: null,
+          note: "The file could not be read — not saved.",
+        },
+      ]);
+      const nextFile = list[index + 1];
+      if (nextFile) void runBatchFile(nextFile, index + 1, list);
+      else setBatchQueue([]);
+    }
+  };
+
+  const handleBatchFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const list = Array.from(files).slice(0, 5);
+    setBatchResults([]);
+    setBatchQueue(list);
+    const first = list[0];
+    if (first) void runBatchFile(first, 0, list);
+  };
+
+  const cancelPendingMulti = () => {
+    if (pendingMulti?.batchIndex != null) {
+      const idx = pendingMulti.batchIndex;
+      setBatchResults((rs) => [
+        ...rs,
+        {
+          name: pendingMulti.source,
+          verdict: "Skipped",
+          id: null,
+          note: "Cancelled at the confirm screen — not saved.",
+        },
+      ]);
+      setPendingMulti(null);
+      const nextFile = batchQueue[idx + 1];
+      if (nextFile) void runBatchFile(nextFile, idx + 1, batchQueue);
+      else setBatchQueue([]);
+      return;
+    }
+    setPendingMulti(null);
   };
 
   const handlePasteRead = () => {
@@ -2676,8 +3819,20 @@ export function App() {
     setChangeNotes([]);
     setLayoutNotice(null);
     setDetailResult(null);
+    setActiveMulti(null);
+    setDummyMulti(null);
+    setStylePrevious({});
+    setPreviousQty("0");
+    setAirQty("");
+    setContainerGroup("");
+    setInspectionDate("");
+    setInspectionResult("not_yet");
+    setLoadedBreakdown([]);
+    setVersionCompare([]);
+    setBatchResults([]);
     setSavedDetailSummary("");
     setPendingDetail(null);
+    setPendingMulti(null);
     setPendingImport(null);
     setPendingLayout(null);
     setLoadedId(null);
@@ -2715,8 +3870,16 @@ export function App() {
     // previously uploaded file is cleared — nothing from an earlier
     // file may leak into this check's dialog, verdict, drafts or PDF.
     setDetailResult(null);
+    setActiveMulti(null);
+    setDummyMulti(null);
+    setStylePrevious({});
+    setPreviousQty("0");
+    setAirQty("");
+    setLoadedBreakdown([]);
+    setVersionCompare([]);
     setSavedDetailSummary("");
     setPendingDetail(null);
+    setPendingMulti(null);
     setPendingImport(null);
     setPendingLayout(null);
     setFinHighlights({});
@@ -2727,17 +3890,130 @@ export function App() {
     setUploadMsgs({ dummy: null, final: null });
   };
 
+  // ----- Version 4: backup export / import -----------------------------------
+  const handleExportBackup = async () => {
+    try {
+      const data = await api.exportBackup({});
+      const payload = {
+        app: "packing-list-checker",
+        version: 4,
+        exportedAt: data.exportedAt,
+        checks: JSON.parse(data.checksJson) as unknown,
+        settings: JSON.parse(data.settingsJson) as unknown,
+        layouts: JSON.parse(data.layoutsJson) as unknown,
+      };
+      downloadTextFile(
+        `packing-list-checker-backup-${data.exportedAt.slice(0, 10)}.json`,
+        JSON.stringify(payload, null, 2),
+        "application/json;charset=utf-8",
+      );
+      await api.saveLastBackup({ date: data.exportedAt });
+      void queryClient.invalidateQueries({ queryKey: ["v4Settings"] });
+      setBackupMsg(
+        `Backup exported: ${data.checkCount} check(s), ${data.layoutCount} layout(s), settings and signature.`,
+      );
+    } catch {
+      setBackupMsg("Could not export the backup. Please try again.");
+    }
+  };
+
+  const handleBackupFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        exportedAt?: string;
+        checks?: unknown[];
+        settings?: unknown[];
+        layouts?: unknown[];
+      };
+      if (!Array.isArray(parsed.checks)) {
+        setBackupMsg("That file is not a Packing List Checker backup.");
+        return;
+      }
+      setPendingBackupImport({
+        checksJson: JSON.stringify(parsed.checks),
+        settingsJson: JSON.stringify(parsed.settings ?? []),
+        layoutsJson: JSON.stringify(parsed.layouts ?? []),
+        checkCount: parsed.checks.length,
+        layoutCount: Array.isArray(parsed.layouts) ? parsed.layouts.length : 0,
+        exportedAt: parsed.exportedAt ?? "",
+      });
+    } catch {
+      setBackupMsg("Could not read that backup file.");
+    }
+  };
+
+  const handleImportBackup = async () => {
+    if (!pendingBackupImport) return;
+    try {
+      const res = await api.importBackup({
+        checksJson: pendingBackupImport.checksJson,
+        settingsJson: pendingBackupImport.settingsJson,
+        layoutsJson: pendingBackupImport.layoutsJson,
+      });
+      setBackupMsg(
+        `Backup restored: ${res.restoredChecks} check(s), ${res.restoredSettings} setting(s), ${res.restoredLayouts} layout(s). Checks already in History were skipped.`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["checks"] });
+      void queryClient.invalidateQueries({ queryKey: ["appSettings"] });
+      void queryClient.invalidateQueries({ queryKey: ["factoryLayouts"] });
+      void queryClient.invalidateQueries({ queryKey: ["signature"] });
+      void queryClient.invalidateQueries({ queryKey: ["v4Settings"] });
+    } catch {
+      setBackupMsg("Could not restore that backup. Please try again.");
+    }
+    setPendingBackupImport(null);
+  };
+
   const filteredHistory = useMemo(() => {
     const all = history.data?.checks ?? [];
     const q = historySearch.trim().toLowerCase();
     return all.filter((c) => {
       if (historyVerdict !== "all" && c.verdict !== historyVerdict) return false;
+      if (historyGroup !== "all" && (c.containerGroup || "") !== historyGroup) {
+        return false;
+      }
       if (q && !c.poNumber.toLowerCase().includes(q) && !c.factory.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [history.data, historySearch, historyVerdict]);
+  }, [history.data, historySearch, historyVerdict, historyGroup]);
+
+  const historyGroups = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of history.data?.checks ?? []) {
+      if (c.containerGroup) set.add(c.containerGroup);
+    }
+    return [...set].sort();
+  }, [history.data]);
+
+  // Group view totals + container fit on the group total.
+  const groupTotals = useMemo(() => {
+    if (historyGroup === "all") return null;
+    const rows = filteredHistory;
+    const sum = (pick: (c: HistoryItem) => number | null) =>
+      rows.reduce((a, c) => a + (pick(c) ?? 0), 0);
+    return {
+      count: rows.length,
+      pcs: sum((c) => c.finalShipQty),
+      cartons: sum((c) => c.finalCartons),
+      cbm: Math.round(sum((c) => c.finalCbm) * 100) / 100,
+      net: Math.round(sum((c) => c.finalNetWeight) * 100) / 100,
+      gross: Math.round(sum((c) => c.finalGrossWeight) * 100) / 100,
+    };
+  }, [historyGroup, filteredHistory]);
+  const groupFit = useMemo(() => {
+    if (!groupTotals) return null;
+    return containerFit(
+      groupFitType,
+      parseNum(groupFitCount),
+      groupTotals.cbm,
+      groupTotals.gross,
+      null,
+      capacities,
+    );
+  }, [groupTotals, groupFitType, groupFitCount, capacities]);
 
   const exportHistoryExcel = async () => {
     try {
@@ -3636,6 +4912,91 @@ export function App() {
                 buyer again.
               </p>
             </div>
+            <div>
+              <BiLabel htmlFor="previous-qty" en="Previous ship qty (pcs)" bn="আগের শিপমেন্ট (পিস)" />
+              <input
+                {...FIELDS.saveCheck.previousQty}
+                id="previous-qty"
+                type="number"
+                inputMode="decimal"
+                step="1"
+                value={previousQty}
+                onChange={(e) => setPreviousQty(e.target.value)}
+                placeholder="0"
+                className={inputCls}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                Already shipped for this order in earlier shipments (default
+                0). For multi-style files, set it per style on the confirm
+                screen. Balance = Order − Previous − This shipment, computed
+                by the app.
+              </p>
+            </div>
+            <div>
+              <BiLabel htmlFor="air-qty" en="Air qty (pcs, optional)" bn="এয়ার পরিমাণ (পিস)" />
+              <input
+                {...FIELDS.saveCheck.airQty}
+                id="air-qty"
+                type="number"
+                inputMode="decimal"
+                step="1"
+                value={airQty}
+                onChange={(e) => setAirQty(e.target.value)}
+                placeholder="0"
+                className={inputCls}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                Filled from the file when it states an AIR QTY; counted in the
+                cumulative balance.
+              </p>
+            </div>
+            <div>
+              <BiLabel htmlFor="container-group" en="Container group (optional)" bn="কনটেইনার গ্রুপ" />
+              <input
+                {...FIELDS.saveCheck.containerGroup}
+                id="container-group"
+                type="text"
+                value={containerGroup}
+                onChange={(e) => setContainerGroup(e.target.value)}
+                placeholder="e.g. November 4th container"
+                className={textInputCls}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                Group checks that travel together; History can filter and
+                total by group.
+              </p>
+            </div>
+            <div>
+              <BiLabel htmlFor="inspection-date" en="Inspection date (optional)" bn="ইন্সপেকশনের তারিখ" />
+              <input
+                {...FIELDS.saveCheck.inspectionDate}
+                id="inspection-date"
+                type="date"
+                value={inspectionDate}
+                onChange={(e) => setInspectionDate(e.target.value)}
+                className={textInputCls}
+              />
+            </div>
+            <div>
+              <BiLabel htmlFor="inspection-result" en="Inspection result" bn="ইন্সপেকশনের ফলাফল" />
+              <select
+                id="inspection-result"
+                value={inspectionResult}
+                onChange={(e) => setInspectionResult(e.target.value as InspectionResult)}
+                className={textInputCls}
+              >
+                {INSPECTION_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              {inspectionResult !== "pass" && inspectionResult !== "not_yet" ? (
+                <p className="mt-1 text-xs font-semibold text-[var(--warn-ink)]">
+                  Inspection has not passed — do not hand over until it does.
+                </p>
+              ) : null}
+            </div>
           </div>
         </section>
 
@@ -3741,6 +5102,63 @@ export function App() {
             highlights={finHighlights}
           />
         </div>
+
+        {/* Version 4: batch check — up to 5 final packing-list files,
+            one confirm screen per file in sequence; each file saves as
+            its own History entry. */}
+        <section className={`no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(3)}`}>
+          <h2 className="font-display text-lg font-bold text-[var(--text)]">
+            Batch check
+          </h2>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            Choose up to 5 final packing-list files. You will confirm each
+            file in turn; every confirmed file is saved as its own History
+            entry with its verdict below.
+          </p>
+          <label
+            htmlFor="batch-files"
+            className="btn-secondary mt-3 inline-flex min-h-[52px] cursor-pointer items-center rounded-[10px] px-4 py-3 text-base font-semibold"
+          >
+            Choose files for batch check
+          </label>
+          <input
+            id="batch-files"
+            type="file"
+            accept=".xls,.xlsx"
+            multiple
+            className="sr-only"
+            aria-label="Choose up to 5 final packing list files for batch check"
+            onChange={(e) => {
+              handleBatchFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          {batchResults.length > 0 ? (
+            <ul className="mt-3 space-y-2">
+              {batchResults.map((r, i) => (
+                <li
+                  key={`${r.name}-${i}`}
+                  className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2"
+                >
+                  <span className="min-w-0 flex-1 text-sm font-semibold text-[var(--text)]">
+                    {r.name} — {r.verdict}
+                    {r.note ? <span className="block font-normal text-[var(--dim)]">{r.note}</span> : null}
+                  </span>
+                  {r.id != null ? (
+                    <button
+                      type="button"
+                      onClick={() => loadMutation.mutate(r.id as number)}
+                      className="btn-secondary min-h-[44px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+                      aria-label={`Open the full check for ${r.name}`}
+                    >
+                      Open full check
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
 
         <div className="no-print mt-4 hidden flex-wrap gap-3 md:flex">
           <button
@@ -3966,7 +5384,22 @@ export function App() {
                   </button>
                 </div>
               ) : null}
-              {detailResult ? (
+              {activeMulti ? (
+                <>
+                  <p className="mt-3 text-base text-[var(--text)]">
+                    Styles checked:{" "}
+                    <span className="font-bold">
+                      {activeMulti.styles.map((s) => s.styleName).join(", ")}
+                    </span>{" "}
+                    ({activeMulti.styles.length} of{" "}
+                    {activeMulti.styles.length + activeMulti.unreadableSheets.length}{" "}
+                    style sheets)
+                  </p>
+                  <pre className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">
+                    {activeMulti.summaryText}
+                  </pre>
+                </>
+              ) : detailResult ? (
                 <>
                 <p className="mt-3 text-base text-[var(--text)]">
                   Sheet read:{" "}
@@ -4063,6 +5496,98 @@ export function App() {
           </div>
 
           <div className="flex min-w-0 flex-col gap-4 md:contents">
+
+          {/* Version 4: per-style results (multi-style checks, partial
+              shipments, per-style booking differences, version compare) */}
+          {styleCalcs.length > 0 || versionCompare.length > 0 || airWarningText ? (
+            <section className={`rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(5)} md:order-2`}>
+              <h2 className="font-display text-lg font-bold text-[var(--text)]">
+                Per-style results
+              </h2>
+              {styleCalcs.length > 0 ? (
+                <div className="mt-3 flex flex-col gap-3">
+                  {styleCalcs.map((r) => (
+                    <div
+                      key={r.sheetName}
+                      className="rounded-xl border border-[var(--border)] px-3 py-2"
+                    >
+                      <p className="text-base font-extrabold text-[var(--text)]">
+                        {r.styleName}
+                        {r.balance != null && r.balance < 0 ? (
+                          <span className="ml-2 text-sm font-bold text-[var(--danger)]">
+                            Excess +{fmtVal(Math.abs(r.balance), 0)} pcs — buyer approval required
+                          </span>
+                        ) : r.balance != null && r.balance > 0 ? (
+                          <span className="ml-2 text-sm font-bold text-[var(--warn-ink)]">
+                            Short shipment — buyer confirmation required, balance remaining {fmtVal(r.balance, 0)} pcs
+                          </span>
+                        ) : r.balance === 0 ? (
+                          <span className="ml-2 text-sm font-bold" style={{ color: "var(--ok)" }}>
+                            Exact
+                          </span>
+                        ) : null}
+                      </p>
+                      <p className="num mt-0.5 text-sm text-[var(--text)]">
+                        Order {fmtVal(r.orderQty, 0)} · Previous {fmtVal(r.previousQty, 0)} ·
+                        This shipment {fmtVal(r.thisShip, 0)}
+                        {r.airQty > 0 ? ` (sea ${fmtVal(r.seaQty, 0)} + air ${fmtVal(r.airQty, 0)})` : ""} ·
+                        Cumulative {fmtVal(r.cumulative, 0)} · Balance {fmtVal(r.balance, 0)} ·
+                        {r.pct == null ? "—" : fmtPct(r.pct)}
+                      </p>
+                      {r.problems.map((p) => (
+                        <p key={p} className="mt-0.5 text-sm font-semibold text-[var(--warn-ink)]">
+                          ⚠ {p}
+                        </p>
+                      ))}
+                    </div>
+                  ))}
+                  <p className="num text-base font-extrabold text-[var(--text)]">
+                    TOTAL: Order {fmtVal(styleCalcs.reduce((a, r) => a + (r.orderQty ?? 0), 0), 0)} ·
+                    Previous {fmtVal(styleCalcs.reduce((a, r) => a + r.previousQty, 0), 0)} ·
+                    This shipment {fmtVal(styleCalcs.reduce((a, r) => a + (r.thisShip ?? 0), 0), 0)} ·
+                    Cumulative {fmtVal(styleCalcs.reduce((a, r) => a + (r.cumulative ?? 0), 0), 0)} ·
+                    Balance {fmtVal(styleCalcs.reduce((a, r) => a + (r.balance ?? 0), 0), 0)}
+                  </p>
+                </div>
+              ) : null}
+              {styleDiffText ? (
+                <div className="mt-3">
+                  <p className="text-base font-extrabold text-[var(--text)]">
+                    Per-style differences (booking workbook → final workbook)
+                  </p>
+                  <pre className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">
+                    {styleDiffText}
+                  </pre>
+                </div>
+              ) : null}
+              {airWarningText ? (
+                <p
+                  className="mt-3 rounded-xl border px-3 py-2 text-base font-semibold text-[var(--text)]"
+                  style={{ borderColor: "var(--warn-border)", backgroundColor: "var(--warn-bg)" }}
+                  role="alert"
+                >
+                  ⚠ {airWarningText}
+                </p>
+              ) : null}
+              {volumetric != null && airTotal > 0 ? (
+                <p className="mt-2 text-sm text-[var(--dim)]">
+                  Air volumetric weight: {fmtVal(volumetric.kg, 2)} kg (CBM × {volumetricFactor} kg).
+                </p>
+              ) : null}
+              {versionCompare.length > 0 ? (
+                <div className="mt-3">
+                  <p className="text-base font-extrabold text-[var(--text)]">
+                    Changed since last version
+                  </p>
+                  <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-[var(--text)]">
+                    {versionCompare.map((l) => (
+                      <li key={l}>{l}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           {/* Comparison table */}
           <section className={`overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow)] ${stepCls(5)} md:order-2`}>
@@ -4651,6 +6176,25 @@ export function App() {
                 <option value="incomplete">Incomplete</option>
               </select>
             </div>
+            <div className="w-full sm:w-auto">
+              <label htmlFor="history-group-filter" className="sr-only">
+                Filter history by container group
+              </label>
+              <select
+                id="history-group-filter"
+                value={historyGroup}
+                onChange={(e) => setHistoryGroup(e.target.value)}
+                className={textInputCls}
+              >
+                <option value="all">All container groups</option>
+                {historyGroups.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+                <option value="">No group</option>
+              </select>
+            </div>
             <button
               type="button"
               onClick={() => void exportHistoryExcel()}
@@ -4665,9 +6209,96 @@ export function App() {
             >
               Weekly summary (Excel)
             </button>
+            <button
+              type="button"
+              onClick={() => void handleExportBackup()}
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
+            >
+              Export backup
+            </button>
+            <label
+              htmlFor="import-backup-file"
+              className="btn-secondary inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
+            >
+              Import backup
+            </label>
+            <input
+              id="import-backup-file"
+              type="file"
+              accept=".json,application/json"
+              className="sr-only"
+              aria-label="Choose a backup file to import"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleBackupFile(f);
+                e.target.value = "";
+              }}
+            />
           </div>
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            Last backup:{" "}
+            {v4Settings.data?.lastBackup
+              ? new Date(v4Settings.data.lastBackup).toLocaleString("en-GB")
+              : "never"}
+          </p>
+          {backupMsg ? (
+            <p className="mt-1 text-sm font-semibold text-[var(--text)]">{backupMsg}</p>
+          ) : null}
           {exportMsg ? (
             <p className="mt-2 text-sm text-[var(--dim)]">{exportMsg}</p>
+          ) : null}
+          {groupTotals ? (
+            <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2">
+              <p className="text-base font-extrabold text-[var(--text)]">
+                Group “{historyGroup}” — {groupTotals.count} check(s)
+              </p>
+              <p className="num mt-0.5 text-sm text-[var(--text)]">
+                Totals: {fmtVal(groupTotals.pcs, 0)} pcs · {fmtVal(groupTotals.cartons, 0)} cartons ·
+                CBM {fmtVal(groupTotals.cbm, 2)} · Net {fmtVal(groupTotals.net, 2)} kg ·
+                Gross {fmtVal(groupTotals.gross, 2)} kg
+              </p>
+              <div className="mt-2 flex flex-wrap items-end gap-2">
+                <div>
+                  <label htmlFor="group-fit-type" className="text-xs font-semibold text-[var(--dim)]">
+                    Container type
+                  </label>
+                  <select
+                    id="group-fit-type"
+                    value={groupFitType}
+                    onChange={(e) => setGroupFitType(e.target.value)}
+                    className={textInputCls}
+                  >
+                    {CONTAINER_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="group-fit-count" className="text-xs font-semibold text-[var(--dim)]">
+                    Containers
+                  </label>
+                  <input
+                    id="group-fit-count"
+                    type="number"
+                    inputMode="numeric"
+                    step="1"
+                    min={0}
+                    value={groupFitCount}
+                    onChange={(e) => setGroupFitCount(e.target.value)}
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+              {groupFit && groupFit.lines.length > 0 ? (
+                <ul className="mt-2 space-y-1 text-sm text-[var(--text)]">
+                  {groupFit.lines.map((l) => (
+                    <li key={l}>Container fit (group total): {l}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
           ) : null}
           {history.isPending ? (
             <p className="mt-3 text-base text-[var(--dim)]">Loading history…</p>
@@ -4721,6 +6352,7 @@ export function App() {
                 onClick={() => {
                   setHistorySearch("");
                   setHistoryVerdict("all");
+                  setHistoryGroup("all");
                 }}
                 className="btn-secondary mt-1 min-h-[44px] rounded-[10px] px-4 py-2 text-sm font-semibold"
               >
@@ -4768,7 +6400,20 @@ export function App() {
                         {item.cutOffDate
                           ? ` · Cut-off ${item.cutOffDate} (${cutOffInfo(item.cutOffDate).text})`
                           : ""}
+                        {item.containerGroup ? ` · Group: ${item.containerGroup}` : ""}
+                        {item.inspectionResult && item.inspectionResult !== "not_yet"
+                          ? ` · Inspection: ${INSPECTION_OPTIONS.find((o) => o.value === item.inspectionResult)?.label ?? item.inspectionResult}${item.inspectionDate ? ` (${item.inspectionDate})` : ""}`
+                          : ""}
                       </span>
+                      {item.status === "handed_over" &&
+                      item.inspectionResult !== "pass" ? (
+                        <span
+                          className="block text-sm font-bold"
+                          style={{ color: "var(--danger)" }}
+                        >
+                          ⚠ Handed over but the inspection result is not Pass.
+                        </span>
+                      ) : null}
                     </button>
                     {verdictBadge(item)}
                     {item.status === "sent_factory" &&
@@ -4860,6 +6505,42 @@ export function App() {
           <p className="text-sm text-[var(--dim)]">সেটিংস</p>
 
           <h3 className="mt-4 text-base font-bold text-[var(--text)]">
+            Air volumetric weight factor
+          </h3>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            Volumetric weight = CBM × this factor (kg per CBM, standard 167).
+            When the volumetric weight is more than the gross weight, the
+            result warns you — air freight is charged on the higher weight.
+          </p>
+          <div className="mt-2 flex flex-wrap items-end gap-2">
+            <div>
+              <label htmlFor="volumetric-factor" className="text-xs font-semibold text-[var(--dim)]">
+                Factor (kg per CBM)
+              </label>
+              <input
+                id="volumetric-factor"
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min={1}
+                value={volumetricDraft !== "" ? volumetricDraft : String(volumetricFactor)}
+                onChange={(e) => setVolumetricDraft(e.target.value)}
+                className={inputCls}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const n = parseNum(volumetricDraft !== "" ? volumetricDraft : String(volumetricFactor));
+                if (n != null && n > 0) volumetricMutation.mutate(n);
+              }}
+              className="btn-primary min-h-[48px] rounded-[10px] px-4 py-2 text-base font-bold"
+            >
+              Save factor
+            </button>
+          </div>
+
+          <h3 className="mt-5 text-base font-bold text-[var(--text)]">
             Factory layouts
           </h3>
           <p className="mt-0.5 text-sm text-[var(--dim)]">
@@ -5127,6 +6808,114 @@ export function App() {
           onConfirm={confirmDetail}
           onCancel={() => setPendingDetail(null)}
         />
+      ) : null}
+
+      {pendingMulti ? (
+        <MultiConfirmDialog
+          multi={pendingMulti.multi}
+          target={pendingMulti.target}
+          typedOrderQty={orderQty}
+          onConfirm={(prevMap, orderChoice) =>
+            void confirmMulti(prevMap, orderChoice)
+          }
+          onCancel={cancelPendingMulti}
+        />
+      ) : null}
+
+      {invoiceDup ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Invoice number already used under a different PO"
+        >
+          <div className="w-full max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-5">
+            <h2 className="font-display text-lg font-bold text-[var(--text)]">
+              Invoice {invoiceNo.trim()} is already used
+            </h2>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              This invoice number exists in History under a different PO.
+              Open the existing check, or save this one anyway.
+            </p>
+            <div className="mt-4 flex flex-col gap-2">
+              {invoiceDup.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setInvoiceDup(null);
+                    loadMutation.mutate(m.id);
+                  }}
+                  className="btn-primary min-h-[52px] rounded-[10px] px-4 py-3 text-left text-base font-bold"
+                >
+                  Open existing — PO {m.poNumber}
+                  <span className="block text-xs font-semibold">
+                    {m.factory || "—"} · saved{" "}
+                    {new Date(m.createdAt).toLocaleString("en-GB", {
+                      day: "numeric",
+                      month: "short",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </span>
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={handleSaveAnywayAfterInvoiceDup}
+                className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+              >
+                Save anyway
+              </button>
+              <button
+                type="button"
+                onClick={() => setInvoiceDup(null)}
+                className="min-h-12 rounded-lg px-4 py-3 text-base font-semibold text-[var(--dim)]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {pendingBackupImport ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Restore backup"
+        >
+          <div className="w-full max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-5">
+            <h2 className="font-display text-lg font-bold text-[var(--text)]">
+              Restore this backup?
+            </h2>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              Backup exported{" "}
+              {new Date(pendingBackupImport.exportedAt).toLocaleString("en-GB")}.
+              It holds {pendingBackupImport.checkCount} check(s) and{" "}
+              {pendingBackupImport.layoutCount} factory layout(s), plus the
+              settings and signature. Checks already in History (same PO and
+              save time) are skipped — nothing is deleted.
+            </p>
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => void handleImportBackup()}
+                className="btn-primary min-h-[52px] rounded-[10px] px-5 py-3 text-lg font-bold"
+              >
+                Restore backup
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingBackupImport(null)}
+                className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {chaseItem ? (
