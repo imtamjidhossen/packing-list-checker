@@ -1,13 +1,14 @@
-/* Packing List Checker — approved "New Design Preview" design system:
-   warm off-white page (#F7F7F4), pure-white cards at 18px radius with a
-   1px #EBEBE6 border and soft layered shadows, one soft-violet accent
-   (#6E56CF), ink #191922 text with warm grey secondary/muted tones,
-   soft tinted verdict cards and difference pills, and quiet hairline
-   tables. The dark theme keeps the same family: warm dark surfaces,
-   the violet accent, and darkened soft tints.
+/* Packing List Checker — design system (redesign):
+   A calm, professional SaaS palette: page #F8F9FA, white cards, ink
+   #182230 with #667085 secondary text, deep-navy brand #23395B, teal
+   accent #2D9C8B, hairline borders #EAECF0, success #12A878 (graded
+   darker where it carries text, for contrast), warning #F2B84B.
+   Cards use a 12px radius, a 1px border and a very soft shadow; no
+   decorative gradients. The dark theme grades the same family:
+   deep-navy surfaces, a lighter steel accent, darkened soft tints.
    The active theme is chosen by the `data-theme` attribute on <html>
    ("light" | "dark" | "system"), set before first paint by the inline
-   script in index.html and by the header theme control in the app.
+   script in index.html and by the theme control in the app shell.
    "system" follows the device via the media query at the bottom. */
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 @import "tailwindcss";
@@ -36,45 +37,48 @@
 
 :root {
   color-scheme: light;
-  --bg: #f7f7f4;
+  --bg: #f8f9fa;
   --surface: #ffffff;
-  --surface-alt: #fbfbf8;
-  --input-bg: #fcfcfa;
-  --input-border: #e3e3dc;
-  --text: #191922;
-  --dim: #5c5c66;
-  --muted: #8e8e99;
-  --border: #ebebe6;
-  --hairline: #f0f0ea;
-  --accent: #6e56cf;
-  --accent-hover: #5b45b8;
-  --accent-tint: #f1eefc;
+  --surface-alt: #f2f4f7;
+  --input-bg: #ffffff;
+  --input-border: #d0d5dd;
+  --text: #182230;
+  --dim: #667085;
+  --muted: #98a2b3;
+  --border: #eaecf0;
+  --hairline: #eff1f4;
+  --accent: #23395b;
+  --accent-hover: #1b2c47;
+  --accent-tint: #e9eef5;
   --accent-ink: #ffffff;
-  --header-bg: rgba(255, 255, 255, 0.88);
-  --header-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
-  --primary-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
-  --header-text: #191922;
-  --header-dim: #5c5c66;
-  --marigold: #dc8a03;
+  --teal: #2d9c8b;
+  --teal-hover: #238273;
+  --teal-tint: #e7f5f2;
+  --header-bg: rgba(255, 255, 255, 0.92);
+  --header-gradient: linear-gradient(135deg, #2a4568 0%, #23395b 100%);
+  --primary-gradient: linear-gradient(135deg, #2a4568 0%, #23395b 100%);
+  --header-text: #182230;
+  --header-dim: #667085;
+  --marigold: #b54708;
   --danger: #b42318;
   --danger-bg: #fef3f2;
   --danger-border: #f5c6bc;
   --neg-bg: #fff4f2;
   --neg-ink: #b54708;
-  --ok: #067647;
-  --ok-bg: #ecfdf3;
-  --ok-border: #a6e8c3;
+  --ok: #0b7a55;
+  --ok-bg: #e7f7f0;
+  --ok-border: #a6e4cb;
   --warn-bg: #fffaeb;
-  --warn-ink: #b54708;
-  --warn-border: #f5d9a8;
-  --amber-tile: #dc8a03;
-  --info: #5b45b8;
-  --info-bg: #f1eefc;
-  --row-alt: #fbfbf8;
+  --warn-ink: #8a5a00;
+  --warn-border: #f2d492;
+  --amber-tile: #ce8a0b;
+  --info: #23395b;
+  --info-bg: #e9eef5;
+  --row-alt: #f9fafb;
   --changed-bg: #fff4f2;
-  --shadow: 0 1px 2px rgba(25, 25, 34, 0.05), 0 8px 24px -12px rgba(25, 25, 34, 0.12);
-  --shadow-primary: 0 8px 20px -6px rgba(110, 86, 207, 0.45);
-  --radius: 18px;
+  --shadow: 0 1px 2px rgba(24, 34, 48, 0.04), 0 1px 3px rgba(24, 34, 48, 0.06);
+  --shadow-primary: 0 1px 2px rgba(24, 34, 48, 0.16);
+  --radius: 12px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface);
   --space-muted: var(--dim);
@@ -84,101 +88,106 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #131315;
-  --surface: #1c1c20;
-  --surface-alt: #232329;
-  --input-bg: #222228;
-  --input-border: #34343c;
-  --text: #f4f4f1;
-  --dim: #b6b6be;
-  --muted: #8e8e99;
-  --border: #2c2c33;
-  --hairline: #26262c;
-  --accent: #9d8bf0;
-  --accent-hover: #b3a4f5;
-  --accent-tint: #2a2440;
-  --accent-ink: #17122b;
-  --header-bg: rgba(19, 19, 21, 0.88);
-  --header-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
-  --primary-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
-  --header-text: #f4f4f1;
-  --header-dim: #b6b6be;
+  --bg: #0d1420;
+  --surface: #141e2e;
+  --surface-alt: #1a2639;
+  --input-bg: #1a2639;
+  --input-border: #2c3e58;
+  --text: #edf1f7;
+  --dim: #a9b7c9;
+  --muted: #71809a;
+  --border: #22314a;
+  --hairline: #1c2a40;
+  --accent: #5b83b4;
+  --accent-hover: #6e97c9;
+  --accent-tint: #1d2c44;
+  --accent-ink: #ffffff;
+  --teal: #3fbfa9;
+  --teal-hover: #5ccdb9;
+  --teal-tint: #12332e;
+  --header-bg: rgba(13, 20, 32, 0.92);
+  --header-gradient: linear-gradient(135deg, #2a4568 0%, #23395b 100%);
+  --primary-gradient: linear-gradient(135deg, #2a4568 0%, #23395b 100%);
+  --header-text: #edf1f7;
+  --header-dim: #a9b7c9;
   --marigold: #f5c04e;
   --danger: #f2a49c;
   --danger-bg: #38231e;
   --danger-border: #5c352c;
   --neg-bg: #38231e;
   --neg-ink: #f0b27a;
-  --ok: #4ade9e;
-  --ok-bg: #123527;
-  --ok-border: #1f5c40;
+  --ok: #2fd39a;
+  --ok-bg: #0e2e24;
+  --ok-border: #1f5c46;
   --warn-bg: #3a2e12;
-  --warn-ink: #f5c04e;
+  --warn-ink: #f2c14e;
   --warn-border: #5c4a1e;
-  --amber-tile: #dc8a03;
-  --info: #b7a6f5;
-  --info-bg: #2a2440;
-  --row-alt: #222228;
+  --amber-tile: #ce8a0b;
+  --info: #8fb0dc;
+  --info-bg: #1d2c44;
+  --row-alt: #182335;
   --changed-bg: #38231e;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
-  --shadow-primary: 0 8px 20px -6px rgba(0, 0, 0, 0.55);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-primary: 0 1px 2px rgba(0, 0, 0, 0.5);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
     color-scheme: dark;
-    --bg: #131315;
-    --surface: #1c1c20;
-    --surface-alt: #232329;
-    --input-bg: #222228;
-    --input-border: #34343c;
-    --text: #f4f4f1;
-    --dim: #b6b6be;
-    --muted: #8e8e99;
-    --border: #2c2c33;
-    --hairline: #26262c;
-    --accent: #9d8bf0;
-    --accent-hover: #b3a4f5;
-    --accent-tint: #2a2440;
-    --accent-ink: #17122b;
-    --header-bg: rgba(19, 19, 21, 0.88);
-    --header-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
-    --primary-gradient: linear-gradient(135deg, #7c63d8 0%, #6e56cf 100%);
-    --header-text: #f4f4f1;
-    --header-dim: #b6b6be;
+    --bg: #0d1420;
+    --surface: #141e2e;
+    --surface-alt: #1a2639;
+    --input-bg: #1a2639;
+    --input-border: #2c3e58;
+    --text: #edf1f7;
+    --dim: #a9b7c9;
+    --muted: #71809a;
+    --border: #22314a;
+    --hairline: #1c2a40;
+    --accent: #5b83b4;
+    --accent-hover: #6e97c9;
+    --accent-tint: #1d2c44;
+    --accent-ink: #ffffff;
+    --teal: #3fbfa9;
+    --teal-hover: #5ccdb9;
+    --teal-tint: #12332e;
+    --header-bg: rgba(13, 20, 32, 0.92);
+    --header-gradient: linear-gradient(135deg, #2a4568 0%, #23395b 100%);
+    --primary-gradient: linear-gradient(135deg, #2a4568 0%, #23395b 100%);
+    --header-text: #edf1f7;
+    --header-dim: #a9b7c9;
     --marigold: #f5c04e;
     --danger: #f2a49c;
     --danger-bg: #38231e;
     --danger-border: #5c352c;
     --neg-bg: #38231e;
     --neg-ink: #f0b27a;
-    --ok: #4ade9e;
-    --ok-bg: #123527;
-    --ok-border: #1f5c40;
+    --ok: #2fd39a;
+    --ok-bg: #0e2e24;
+    --ok-border: #1f5c46;
     --warn-bg: #3a2e12;
-    --warn-ink: #f5c04e;
+    --warn-ink: #f2c14e;
     --warn-border: #5c4a1e;
-    --amber-tile: #dc8a03;
-    --info: #b7a6f5;
-    --info-bg: #2a2440;
-    --row-alt: #222228;
+    --amber-tile: #ce8a0b;
+    --info: #8fb0dc;
+    --info-bg: #1d2c44;
+    --row-alt: #182335;
     --changed-bg: #38231e;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
-    --shadow-primary: 0 8px 20px -6px rgba(0, 0, 0, 0.55);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.35);
+    --shadow-primary: 0 1px 2px rgba(0, 0, 0, 0.5);
   }
 }
 
-/* Buttons: one solid violet primary with a soft violet shadow, quiet
-   white secondaries with a light border and subtle shadow. Radius is
-   set per-button in the markup (10px). */
+/* Buttons: one solid navy primary, one teal accent action, quiet white
+   secondaries with a light border. Radius is set per-button in the
+   markup (10px). */
 @layer components {
   .btn-primary {
     background-color: var(--accent);
     color: #ffffff;
     border: 1px solid transparent;
     box-shadow: var(--shadow-primary);
-    /* Tap targets: never shorter than 44px, whatever the padding. */
-    min-height: 44px;
+    transition: background-color 120ms ease;
   }
   .btn-primary:hover {
     background-color: var(--accent-hover);
@@ -186,23 +195,52 @@
   .btn-primary:disabled {
     box-shadow: none;
   }
+  .btn-teal {
+    background-color: var(--teal);
+    color: #ffffff;
+    border: 1px solid transparent;
+    box-shadow: var(--shadow-primary);
+    transition: background-color 120ms ease;
+  }
+  .btn-teal:hover {
+    background-color: var(--teal-hover);
+  }
+  .btn-teal:disabled {
+    box-shadow: none;
+  }
   .btn-secondary {
     background-color: var(--surface);
     border: 1px solid var(--border);
     color: var(--text);
-    box-shadow: 0 1px 2px rgba(25, 25, 34, 0.05);
-    min-height: 44px;
+    box-shadow: 0 1px 2px rgba(24, 34, 48, 0.04);
+    transition: background-color 120ms ease, border-color 120ms ease;
   }
   .btn-secondary:hover {
     background-color: var(--surface-alt);
   }
+  /* Sidebar / tab navigation item states. */
+  .nav-item {
+    color: var(--dim);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  .nav-item:hover {
+    background-color: var(--surface-alt);
+    color: var(--text);
+  }
+  .nav-item-active {
+    background-color: var(--accent-tint);
+    color: var(--accent);
+  }
+  .nav-item-active:hover {
+    background-color: var(--accent-tint);
+    color: var(--accent);
+  }
 }
 
-/* Touch targets: at least 44px tall for interactive controls —
-   every button, pill, radio-style switch, select and input. */
+/* Touch targets: at least 44px tall for interactive controls. */
 @layer base {
-  button, [role="button"], [role="radio"], select, summary, input:not([type="checkbox"], [type="radio"]) {
-    min-height: 44px;
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.75rem;
   }
   body {
     font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -211,12 +249,12 @@
   }
   .font-display {
     font-family: "Inter", system-ui, sans-serif;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.01em;
   }
   .num {
     font-variant-numeric: tabular-nums;
   }
-  /* Inputs: #FCFCFA fill, 1.5px #E3E3DC border, violet focus ring. */
+  /* Inputs: white fill, 1.5px border, navy focus ring. */
   input, select, textarea {
     transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
   }
@@ -256,38 +294,41 @@
     color-scheme: light;
     --bg: #ffffff;
     --surface: #ffffff;
-    --surface-alt: #fbfbf8;
+    --surface-alt: #f2f4f7;
     --input-bg: #ffffff;
-    --input-border: #e3e3dc;
-    --text: #191922;
-    --dim: #5c5c66;
-    --muted: #8e8e99;
-    --border: #ebebe6;
-    --hairline: #f0f0ea;
-    --accent: #6e56cf;
-    --accent-hover: #5b45b8;
-    --accent-tint: #f1eefc;
+    --input-border: #d0d5dd;
+    --text: #182230;
+    --dim: #667085;
+    --muted: #98a2b3;
+    --border: #eaecf0;
+    --hairline: #eff1f4;
+    --accent: #23395b;
+    --accent-hover: #1b2c47;
+    --accent-tint: #e9eef5;
     --accent-ink: #ffffff;
+    --teal: #2d9c8b;
+    --teal-hover: #238273;
+    --teal-tint: #e7f5f2;
     --header-bg: #ffffff;
     --header-gradient: none;
     --primary-gradient: none;
-    --header-text: #191922;
-    --header-dim: #5c5c66;
-    --marigold: #dc8a03;
+    --header-text: #182230;
+    --header-dim: #667085;
+    --marigold: #b54708;
     --danger: #b42318;
     --danger-bg: #fef3f2;
     --danger-border: #f5c6bc;
     --neg-bg: #fff4f2;
     --neg-ink: #b54708;
-    --ok: #067647;
-    --ok-bg: #ecfdf3;
-    --ok-border: #a6e8c3;
+    --ok: #0b7a55;
+    --ok-bg: #e7f7f0;
+    --ok-border: #a6e4cb;
     --warn-bg: #fffaeb;
-    --warn-ink: #b54708;
-    --warn-border: #f5d9a8;
-    --amber-tile: #dc8a03;
-    --info: #5b45b8;
-    --info-bg: #f1eefc;
+    --warn-ink: #8a5a00;
+    --warn-border: #f2d492;
+    --amber-tile: #ce8a0b;
+    --info: #23395b;
+    --info-bg: #e9eef5;
     --row-alt: #f7f7f7;
     --changed-bg: #fff4f2;
     --shadow: none;
