@@ -72,6 +72,9 @@
   --warn-ink: #8a5a00;
   --warn-border: #f2d492;
   --amber-tile: #ce8a0b;
+  --inc: #3d5a80;
+  --inc-bg: #eef2f7;
+  --inc-border: #b9c9dd;
   --info: #23395b;
   --info-bg: #e9eef5;
   --row-alt: #f9fafb;
@@ -95,7 +98,7 @@
   --input-border: #2c3e58;
   --text: #edf1f7;
   --dim: #a9b7c9;
-  --muted: #71809a;
+  --muted: #8b9bb5;
   --border: #22314a;
   --hairline: #1c2a40;
   --accent: #5b83b4;
@@ -123,6 +126,9 @@
   --warn-ink: #f2c14e;
   --warn-border: #5c4a1e;
   --amber-tile: #ce8a0b;
+  --inc: #9db8d9;
+  --inc-bg: #1c2a3f;
+  --inc-border: #33507a;
   --info: #8fb0dc;
   --info-bg: #1d2c44;
   --row-alt: #182335;
@@ -141,7 +147,7 @@
     --input-border: #2c3e58;
     --text: #edf1f7;
     --dim: #a9b7c9;
-    --muted: #71809a;
+    --muted: #8b9bb5;
     --border: #22314a;
     --hairline: #1c2a40;
     --accent: #5b83b4;
@@ -169,6 +175,9 @@
     --warn-ink: #f2c14e;
     --warn-border: #5c4a1e;
     --amber-tile: #ce8a0b;
+    --inc: #9db8d9;
+    --inc-bg: #1c2a3f;
+    --inc-border: #33507a;
     --info: #8fb0dc;
     --info-bg: #1d2c44;
     --row-alt: #182335;
@@ -276,6 +285,28 @@
   }
 }
 
+/* Bangla sublabels can be switched off in Settings (English only). */
+html[data-bangla="off"] .bn-label {
+  display: none !important;
+}
+
+/* No spinner arrows on number inputs (phone especially): the numeric
+   keypad (inputmode="decimal") is the entry method. */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* Cards/sections clear the sticky top bars when scrolled to. */
+section, h2, h3 {
+  scroll-margin-top: 96px;
+}
+
 /* Phone step wizard: below 768px only the current step is shown; on
    desktop and in print every step stays visible. */
 @media (max-width: 767.98px) {
@@ -332,6 +363,9 @@
     --warn-ink: #8a5a00;
     --warn-border: #f2d492;
     --amber-tile: #ce8a0b;
+    --inc: #3d5a80;
+    --inc-bg: #eef2f7;
+    --inc-border: #b9c9dd;
     --info: #23395b;
     --info-bg: #e9eef5;
     --row-alt: #f7f7f7;

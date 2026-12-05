@@ -25,6 +25,7 @@ import {
   CONTAINER_TYPES,
   containerFit,
   cutOffInfo,
+  LAYOUT_VERSION,
   parseCapacities,
   readDetailFile,
   readMultiStyleFile,
@@ -121,7 +122,7 @@ const FIELD_DEFS: FieldDef[] = [
     decimals: 2,
     dummyField: "dummyNetWeight",
     finalField: "finalNetWeight",
-    aliases: ["netweight", "netwt", "netweightkg", "nweight", "totalnetweight", "nettweight"],
+    aliases: ["netweight", "netwt", "netweightkg", "nweight", "totalnetweight", "nettweight", "nwt"],
   },
   {
     key: "grossWeight",
@@ -131,7 +132,7 @@ const FIELD_DEFS: FieldDef[] = [
     decimals: 2,
     dummyField: "dummyGrossWeight",
     finalField: "finalGrossWeight",
-    aliases: ["grossweight", "grosswt", "grossweightkg", "gweight", "totalgrossweight"],
+    aliases: ["grossweight", "grosswt", "grossweightkg", "gweight", "totalgrossweight", "gwt"],
   },
 ];
 
@@ -189,7 +190,7 @@ const SAMPLE = {
   poNumber: "2026-479",
   factory: "Ahsan Composite",
   invoiceNo: "ACL/EXP-2026/1119",
-  orderQty: "86200",
+  orderQty: "86,200",
   dummy: {
     shipQty: "86550",
     cartons: "1003",
@@ -222,7 +223,7 @@ const WIZARD_STEPS = [
 const SAVE_TIMEOUT_MS = 15000;
 // Build stamp shown in the footer — update this text on every build so
 // the deployed build can be identified from the page itself.
-const BUILD_STAMP = "Build 2026-12-05 · v4.1 verdict";
+const BUILD_STAMP = "Build 2026-12-05 · v5 polish";
 
 type ThemeChoice = "light" | "dark" | "system";
 
@@ -273,10 +274,6 @@ function fmtPct(v: number): string {
   return `${sign}${Math.abs(v).toFixed(2)}%`;
 }
 
-function numToStr(v: number | null): string {
-  return v == null ? "" : String(v);
-}
-
 // Display form for a figure value: integers stay whole, decimal
 // figures always show exactly two decimals (62.30, never
 // 60.569999…) in the inputs.
@@ -289,6 +286,50 @@ function formatFigureValue(def: FieldDef, raw: string): string {
   const n = parseNum(raw);
   if (n == null) return raw;
   return numToStrDec(n, def.decimals);
+}
+
+// Input display form: thousands commas (86,450) with the figure's own
+// decimals — applied on blur, while editing stays raw.
+function fmtInputCommas(n: number, decimals: number): string {
+  return n.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+}
+
+const MONTHS_SHORT = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+// One date format everywhere: "5 Dec 2026" (inputs keep the native
+// picker; every display converts through here).
+function fmtDateDisplay(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m && m[1] && m[2] && m[3]) {
+    const mon = MONTHS_SHORT[Number(m[2]) - 1] ?? m[2];
+    return `${Number(m[3])} ${mon} ${m[1]}`;
+  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()] ?? ""} ${d.getFullYear()}`;
+}
+
+// "5 Dec 2026, 13:55" — for timestamps such as the last-backup line.
+function fmtDateTimeDisplay(iso: string | null | undefined): string {
+  if (!iso) return "never";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()] ?? ""} ${d.getFullYear()}, ${hh}:${mm}`;
+}
+
+// Sanity values print with 2 decimals; per-piece weights (kg/piece)
+// keep 3 decimals and are labelled by their row name.
+function sanityDecimals(key: string): number {
+  return key.includes("PerPiece") ? 3 : 2;
 }
 
 // The signature field holds just the sender's name. Older saves may hold a
@@ -459,6 +500,42 @@ function parsePastedText(text: string): ParsedFigures {
   for (const r of rows) {
     applyPair(parsed, r[0] ?? "", r[1] ?? "");
   }
+  // One-line formats the line splitter cannot split, e.g.
+  // "Ship 86,450 cartons: 1002 CBM 62.30 NW 14875.40 GW 16395.80":
+  // scan the whole text for any figure not already found, using the
+  // long labels and the short abbreviations (NW / GW / N.Wt / G.Wt /
+  // CTN / PCS). Long labels run first so "Net weight" wins over "NW".
+  const NUM = "([\\d,]+(?:\\.\\d+)?)";
+  const scans: { key: FigureKey | "orderQty"; re: RegExp }[] = [
+    { key: "orderQty", re: new RegExp(`order\\s*(?:qty|quantity)\\s*[:=]?\\s*${NUM}`, "i") },
+    { key: "netWeight", re: new RegExp(`net\\s*(?:weight|wt)\\.?\\s*[:=]?\\s*${NUM}`, "i") },
+    { key: "grossWeight", re: new RegExp(`gross\\s*(?:weight|wt)\\.?\\s*[:=]?\\s*${NUM}`, "i") },
+    { key: "shipQty", re: new RegExp(`ship\\s*(?:qty|quantity)?\\s*[:=]?\\s*${NUM}`, "i") },
+    { key: "cartons", re: new RegExp(`(?:cartons?|ctns?)\\s*[:=]?\\s*${NUM}`, "i") },
+    { key: "cbm", re: new RegExp(`cbm\\s*[:=]?\\s*${NUM}`, "i") },
+    { key: "netWeight", re: new RegExp(`\\bn\\.?\\s?wt\\.?\\s*[:=]?\\s*${NUM}`, "i") },
+    { key: "grossWeight", re: new RegExp(`\\bg\\.?\\s?wt\\.?\\s*[:=]?\\s*${NUM}`, "i") },
+    { key: "netWeight", re: new RegExp(`\\bnw\\s*[:=]\\s*${NUM}`, "i") },
+    { key: "grossWeight", re: new RegExp(`\\bgw\\s*[:=]\\s*${NUM}`, "i") },
+    { key: "netWeight", re: new RegExp(`\\bnw\\s+${NUM}`, "i") },
+    { key: "grossWeight", re: new RegExp(`\\bgw\\s+${NUM}`, "i") },
+  ];
+  for (const { key, re } of scans) {
+    if (key === "orderQty") {
+      if (parsed.orderQty == null) {
+        const m = text.match(re);
+        if (m && m[1] && parseNum(m[1]) != null) {
+          parsed.orderQty = m[1].replace(/,/g, "");
+        }
+      }
+      continue;
+    }
+    if (parsed.figures[key] != null) continue;
+    const m = text.match(re);
+    if (m && m[1] && parseNum(m[1]) != null) {
+      parsed.figures[key] = m[1].replace(/,/g, "");
+    }
+  }
   parsed.filledCount = Object.keys(parsed.figures).length;
   return parsed;
 }
@@ -540,7 +617,9 @@ interface Analysis {
   shortBeyond: boolean;
 }
 
-const SANITY_THRESHOLD_PCT = 20;
+// Default typing-mistake sensitivity; the live value comes from
+// Settings (Fix 31d, default 5%, range 1–50).
+const SANITY_THRESHOLD_PCT = 5;
 
 function ratio(num: number | null, den: number | null): number | null {
   if (num == null || den == null || den === 0) return null;
@@ -553,6 +632,7 @@ function sanityRow(
   unit: string,
   d: number | null,
   f: number | null,
+  thresholdPct: number = SANITY_THRESHOLD_PCT,
 ): SanityRow {
   let changePct: number | null = null;
   if (d != null && f != null && d !== 0) {
@@ -565,7 +645,7 @@ function sanityRow(
     dummy: d,
     final: f,
     changePct,
-    suspicious: changePct != null && Math.abs(changePct) >= SANITY_THRESHOLD_PCT,
+    suspicious: changePct != null && Math.abs(changePct) >= thresholdPct,
   };
 }
 
@@ -587,6 +667,8 @@ function analyze(
   // because factories use opposite sign conventions for "balance".
   previousQty = 0,
   airQty = 0,
+  // Typing-mistake sensitivity from Settings (Fix 31d).
+  sanityThresholdPct: number = SANITY_THRESHOLD_PCT,
 ): Analysis {
   const issues: Issue[] = [];
   const incompleteReasons: string[] = [];
@@ -596,7 +678,9 @@ function analyze(
   if (factory.trim() === "") incompleteReasons.push("Factory is not selected.");
   if (orderQtyNum == null) {
     incompleteReasons.push("Order qty is blank.");
-  } else if (orderQtyNum <= 0) {
+  } else if (orderQtyNum < 0) {
+    incompleteReasons.push("Order qty is negative — enter 0 or more.");
+  } else if (orderQtyNum === 0) {
     incompleteReasons.push("Order qty is zero — please type the real order qty.");
   }
 
@@ -604,12 +688,16 @@ function analyze(
     const d = parseNum(dummy[def.key]);
     const f = parseNum(fin[def.key]);
     if (d == null) {
-      incompleteReasons.push(`Dummy ${def.label.toLowerCase()} is blank.`);
+      incompleteReasons.push(`Booking ${def.label.toLowerCase()} is blank.`);
+    } else if (d < 0) {
+      incompleteReasons.push(`Booking ${def.label.toLowerCase()} is negative — enter 0 or more.`);
     } else if (d <= 0) {
-      incompleteReasons.push(`Dummy ${def.label.toLowerCase()} is zero — please check the figure.`);
+      incompleteReasons.push(`Booking ${def.label.toLowerCase()} is zero — please check the figure.`);
     }
     if (f == null) {
       incompleteReasons.push(`Final ${def.label.toLowerCase()} is blank.`);
+    } else if (f < 0) {
+      incompleteReasons.push(`Final ${def.label.toLowerCase()} is negative — enter 0 or more.`);
     } else if (f <= 0) {
       incompleteReasons.push(`Final ${def.label.toLowerCase()} is zero — please check the figure.`);
     }
@@ -629,7 +717,7 @@ function analyze(
   const fGross = parseNum(fin.grossWeight);
   if (dNet != null && dGross != null && dGross < dNet) {
     incompleteReasons.push(
-      `Dummy gross weight (${fmtVal(dGross, 2)} kg) is less than dummy net weight (${fmtVal(dNet, 2)} kg) — that cannot be right.`,
+      `Booking gross weight (${fmtVal(dGross, 2)} kg) is less than booking net weight (${fmtVal(dNet, 2)} kg) — that cannot be right.`,
     );
   }
   if (fNet != null && fGross != null && fGross < fNet) {
@@ -637,6 +725,35 @@ function analyze(
       `Final gross weight (${fmtVal(fGross, 2)} kg) is less than final net weight (${fmtVal(fNet, 2)} kg) — that cannot be right.`,
     );
   }
+  // Fix 6 cross-checks: a zero quantity beside a positive carton count
+  // is internally inconsistent — name both figures.
+  const xDShip = parseNum(dummy.shipQty);
+  const xDCart = parseNum(dummy.cartons);
+  const xDCbm = parseNum(dummy.cbm);
+  const xFShip = parseNum(fin.shipQty);
+  const xFCart = parseNum(fin.cartons);
+  const xFCbm = parseNum(fin.cbm);
+  if (xDShip === 0 && xDCart != null && xDCart > 0) {
+    incompleteReasons.push(
+      `Booking ship qty is 0 but cartons is ${fmtVal(xDCart, 0)} — one of them looks wrong.`,
+    );
+  }
+  if (xDCbm === 0 && xDCart != null && xDCart > 0) {
+    incompleteReasons.push(
+      `Booking CBM is 0 but cartons is ${fmtVal(xDCart, 0)} — one of them looks wrong.`,
+    );
+  }
+  if (xFShip === 0 && xFCart != null && xFCart > 0) {
+    incompleteReasons.push(
+      `Final ship qty is 0 but cartons is ${fmtVal(xFCart, 0)} — one of them looks wrong.`,
+    );
+  }
+  if (xFCbm === 0 && xFCart != null && xFCart > 0) {
+    incompleteReasons.push(
+      `Final CBM is 0 but cartons is ${fmtVal(xFCart, 0)} — one of them looks wrong.`,
+    );
+  }
+
 
   for (const r of incompleteReasons) issues.push({ text: r, blocking: true });
 
@@ -649,18 +766,38 @@ function analyze(
   const fCbm = parseNum(fin.cbm);
 
   const sanity: SanityRow[] = [
-    sanityRow("netPerPiece", "Net weight per piece", "kg", ratio(dNet, dShip), ratio(fNet, fShip)),
-    sanityRow("grossPerCarton", "Gross weight per carton", "kg", ratio(dGross, dCtn), ratio(fGross, fCtn)),
-    sanityRow("cbmPerCarton", "CBM per carton", "m³", ratio(dCbm, dCtn), ratio(fCbm, fCtn)),
-    sanityRow("pcsPerCarton", "Pieces per carton", "pcs", ratio(dShip, dCtn), ratio(fShip, fCtn)),
+    sanityRow("netPerPiece", "Net weight per piece", "kg", ratio(dNet, dShip), ratio(fNet, fShip), sanityThresholdPct),
+    sanityRow("grossPerCarton", "Gross weight per carton", "kg", ratio(dGross, dCtn), ratio(fGross, fCtn), sanityThresholdPct),
+    sanityRow("cbmPerCarton", "CBM per carton", "m³", ratio(dCbm, dCtn), ratio(fCbm, fCtn), sanityThresholdPct),
+    sanityRow("pcsPerCarton", "Pieces per carton", "pcs", ratio(dShip, dCtn), ratio(fShip, fCtn), sanityThresholdPct),
   ];
   const sanityWarnings: string[] = [];
   for (const s of sanity) {
     if (s.suspicious && s.changePct != null) {
-      const text = `Possible typing mistake: ${s.label.toLowerCase()} changed by ${fmtPct(s.changePct)} (dummy ${s.dummy == null ? "—" : s.dummy.toFixed(3)} ${s.unit} → final ${s.final == null ? "—" : s.final.toFixed(3)} ${s.unit}). Please re-check the figures.`;
+      const dec = sanityDecimals(s.key);
+      const text = `Possible typing mistake: ${s.label.toLowerCase()} changed by ${fmtPct(s.changePct)} (booking ${s.dummy == null ? "—" : s.dummy.toFixed(dec)} ${s.unit} → final ${s.final == null ? "—" : s.final.toFixed(dec)} ${s.unit}). Please re-check the figures.`;
       sanityWarnings.push(text);
       issues.push({ text, blocking: false });
     }
+  }
+  // Absurd absolute values (Fix 6): ratios no real garment shipment
+  // reaches — named warnings, shown in the one Warnings box.
+  const fGrossPerCarton = ratio(fGross, fCtn);
+  if (fGrossPerCarton != null && fGrossPerCarton > 500) {
+    const text = `Gross weight per carton is ${fmtVal(fGrossPerCarton, 2)} kg — over 500 kg per carton is not realistic; please re-check the gross weight and cartons.`;
+    sanityWarnings.push(text);
+    issues.push({ text, blocking: false });
+  }
+  const fNetPerPiece = ratio(fNet, fShip);
+  if (fNetPerPiece != null && fNetPerPiece > 5) {
+    const text = `Net weight per piece is ${fNetPerPiece.toFixed(3)} kg — over 5 kg per piece is not realistic for garments; please re-check the net weight and ship qty.`;
+    sanityWarnings.push(text);
+    issues.push({ text, blocking: false });
+  }
+  if (fNetPerPiece != null && fNetPerPiece > 0 && fNetPerPiece < 0.01) {
+    const text = `Net weight per piece is ${fNetPerPiece.toFixed(3)} kg — under 0.01 kg per piece is not realistic; please re-check the net weight and ship qty.`;
+    sanityWarnings.push(text);
+    issues.push({ text, blocking: false });
   }
 
   // ----- changed figures ----------------------------------------------------
@@ -670,7 +807,7 @@ function analyze(
       anyChange = true;
       const unit = row.def.unit ? ` ${row.def.unit}` : "";
       issues.push({
-        text: `${row.def.label} changed: ${fmtVal(row.dummy, row.def.decimals)}${unit} (dummy) → ${fmtVal(row.final, row.def.decimals)}${unit} (final), difference ${fmtDiff(row.diff, row.def.decimals)}${unit}.`,
+        text: `${row.def.label} changed: ${fmtVal(row.dummy, row.def.decimals)}${unit} (booking) → ${fmtVal(row.final, row.def.decimals)}${unit} (final), difference ${fmtDiff(row.diff, row.def.decimals)}${unit}.`,
         blocking: true,
       });
     }
@@ -718,7 +855,7 @@ function analyze(
     fShip !== dShip
   ) {
     issues.push({
-      text: `Dummy ship qty ${fmtVal(dShip, 0)} pcs was also more than order qty ${fmtVal(orderQtyNum, 0)} pcs (+${fmtVal(dShip - orderQtyNum, 0)} pcs).`,
+      text: `Booking ship qty ${fmtVal(dShip, 0)} pcs was also more than order qty ${fmtVal(orderQtyNum, 0)} pcs (+${fmtVal(dShip - orderQtyNum, 0)} pcs).`,
       blocking: false,
     });
   }
@@ -802,9 +939,23 @@ function BiLabel({
   return (
     <label htmlFor={htmlFor} className="block text-[13px] font-semibold text-[var(--text)]">
       {en}
-      <span className="block text-xs font-normal text-[var(--muted)]">{bn}</span>
+      <span className="bn-label block text-xs font-normal text-[var(--muted)]">{bn}</span>
     </label>
   );
+}
+
+// Inline figure-input validation (Fix 6): letters are never silently
+// cleared — they stay visible with a "Numbers only" message — and a
+// negative value is rejected with "Enter 0 or more".
+function figureInputError(raw: string): string | null {
+  const t = raw.trim();
+  if (t === "") return null;
+  if (!/^-?[\d,]*\.?\d*$/.test(t) || parseNum(t) == null) {
+    return "Numbers only";
+  }
+  const n = parseNum(t);
+  if (n != null && n < 0) return "Enter 0 or more";
+  return null;
 }
 
 function FigureCard({
@@ -874,21 +1025,23 @@ function FigureCard({
               <input
                 {...serverProps}
                 id={id}
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step={def.decimals === 0 ? "1" : "any"}
-                min={0}
                 placeholder="—"
                 value={value}
+                aria-invalid={figureInputError(value) != null}
                 onChange={(e) => onChange(def.key, e.target.value)}
                 onBlur={(e) => {
-                  // Inputs always display rounded values (60.57,
-                  // never 60.569999…).
+                  // On blur the value displays with thousands commas
+                  // (86,450) and the figure's own decimals (60.57,
+                  // never 60.569999…); editing stays raw.
                   const n = parseNum(e.target.value);
-                  if (n != null) onChange(def.key, numToStrDec(n, def.decimals));
+                  if (n != null && n >= 0) {
+                    onChange(def.key, fmtInputCommas(n, def.decimals));
+                  }
                 }}
                 className={`num mt-1.5 min-h-[48px] w-full rounded-[10px] border-[1.5px] px-3.5 py-2.5 text-base font-semibold text-[var(--text)] ${
-                  value.trim() === ""
+                  value.trim() === "" || figureInputError(value) != null
                     ? "border-[var(--danger)] bg-[var(--input-bg)]"
                     : hl
                       ? "border-[var(--accent)]"
@@ -900,7 +1053,11 @@ function FigureCard({
                     : undefined
                 }
               />
-              {hl ? (
+              {figureInputError(value) != null ? (
+                <p className="mt-1 text-xs font-semibold text-[var(--danger)]" role="alert">
+                  {figureInputError(value)}
+                </p>
+              ) : hl ? (
                 <p className="mt-1 text-xs font-bold text-[var(--accent)]">
                   From file: {hl.old === "" ? "blank" : fmtVal(parseNum(hl.old), def.decimals)} → {fmtVal(parseNum(hl.next), def.decimals)}
                 </p>
@@ -947,6 +1104,81 @@ interface PendingImport {
   parsed: ParsedFigures;
 }
 
+// Dialog shell behaviour (Fix 21): Esc = Cancel, focus moves into the
+// dialog when it opens and Tab stays trapped inside it; focus returns
+// to the element that opened the dialog when it closes.
+function useDialogShell(onCancel: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const prevFocus = document.activeElement as HTMLElement | null;
+    const focusables = () =>
+      Array.from(
+        node.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => !el.hasAttribute("disabled"));
+    const first = focusables()[0];
+    if (first) first.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancelRef.current();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const els = focusables();
+      if (els.length === 0) return;
+      const firstEl = els[0];
+      const lastEl = els[els.length - 1];
+      if (e.shiftKey && document.activeElement === firstEl) {
+        e.preventDefault();
+        lastEl?.focus();
+      } else if (!e.shiftKey && document.activeElement === lastEl) {
+        e.preventDefault();
+        firstEl?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      prevFocus?.focus?.();
+    };
+  }, []);
+  return ref;
+}
+
+// Small centred dialog used for confirms (delete, override, backup…).
+function ModalShell({
+  label,
+  onCancel,
+  children,
+}: {
+  label: string;
+  onCancel: () => void;
+  children: React.ReactNode;
+}) {
+  const ref = useDialogShell(onCancel);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+    >
+      <div
+        ref={ref}
+        className="max-h-[88vh] w-full overflow-y-auto rounded-[var(--radius)] bg-[var(--surface)] p-5 pb-8 shadow-[var(--shadow)] sm:max-w-md"
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function ImportConfirmDialog({
   pending,
   onConfirm,
@@ -957,6 +1189,7 @@ function ImportConfirmDialog({
   onCancel: () => void;
 }) {
   const { parsed } = pending;
+  const shellRef = useDialogShell(onCancel);
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
@@ -964,13 +1197,17 @@ function ImportConfirmDialog({
       aria-modal="true"
       aria-label="Confirm figures read from file"
     >
-      <div className="max-h-full w-full overflow-y-auto bg-[var(--surface)] p-5 sm:max-h-[85vh] sm:max-w-md sm:rounded-[var(--radius)]">
+      <div
+        ref={shellRef}
+        className="flex h-full w-full flex-col bg-[var(--surface)] shadow-[var(--shadow)] sm:h-auto sm:max-h-[85vh] sm:max-w-md sm:rounded-[var(--radius)]"
+      >
+        <div className="flex-1 overflow-y-auto p-5 pb-8">
         <h2 className="font-display text-lg font-bold text-[var(--text)]">
           Check the figures before using them
         </h2>
         <p className="mt-1 text-sm text-[var(--dim)]">
           Read from {pending.source} for the{" "}
-          {pending.target === "dummy" ? "Dummy / Booking" : "Final"} figures.
+          {pending.target === "dummy" ? "Booking (dummy)" : "Final"} figures.
           Nothing was guessed — a figure is only filled when it was found.
           Please confirm each number is correct.
         </p>
@@ -1016,21 +1253,24 @@ function ImportConfirmDialog({
             })}
           </tbody>
         </table>
-        <div className="mt-4 flex flex-col gap-2">
-          <button
-            type="button"
-            onClick={onConfirm}
-            className="btn-primary min-h-[52px] rounded-[10px] px-5 py-3 text-lg font-bold"
-          >
-            Use these figures
-          </button>
-          <button
-            type="button"
-            onClick={onCancel}
-            className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
-          >
-            Cancel — keep my typed figures
-          </button>
+        </div>
+        <div className="border-t border-[var(--border)] bg-[var(--surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={onConfirm}
+              className="btn-primary min-h-[52px] rounded-[10px] px-5 py-3 text-lg font-bold"
+            >
+              Use these figures
+            </button>
+            <button
+              type="button"
+              onClick={onCancel}
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+            >
+              Cancel — keep my typed figures
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -1082,6 +1322,7 @@ function DetailConfirmDialog({
   }
   const docProblemCount =
     result.docErrors.length + (result.docCheckNote ? 1 : 0);
+  const shellRef = useDialogShell(onCancel);
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
@@ -1089,16 +1330,24 @@ function DetailConfirmDialog({
       aria-modal="true"
       aria-label="Detail check results"
     >
-      <div className="flex h-full w-full flex-col bg-[var(--surface)] shadow-[var(--shadow)] sm:h-auto sm:max-h-[88vh] sm:max-w-lg sm:rounded-[var(--radius)]">
-        <div className="flex-1 overflow-y-auto p-5">
+      <div
+        ref={shellRef}
+        className="flex h-full w-full flex-col bg-[var(--surface)] shadow-[var(--shadow)] sm:h-auto sm:max-h-[88vh] sm:max-w-lg sm:rounded-[var(--radius)]"
+      >
+        <div className="flex-1 overflow-y-auto p-5 pb-8">
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             Detail check — {source}
           </h2>
-          <p className="num mt-1 text-xs text-[var(--dim)]">
-            {result.debug
-              ? result.debug.text
-              : "Parser: no detail table recognised in this file"}
-          </p>
+          <details className="mt-1">
+            <summary className="min-h-[44px] cursor-pointer py-2 text-sm font-semibold text-[var(--accent)]">
+              Parser details
+            </summary>
+            <p className="num text-xs text-[var(--dim)]">
+              {result.debug
+                ? result.debug.text
+                : "Parser: no detail table recognised in this file"}
+            </p>
+          </details>
           {!result.recognised ? (
             <>
               <p className="mt-2 text-base text-[var(--text)]">
@@ -1406,18 +1655,23 @@ function MultiConfirmDialog({
   multi,
   target,
   typedOrderQty,
+  layoutNote,
+  onReReadFresh,
   onConfirm,
   onCancel,
 }: {
   multi: MultiStyleResult;
   target: "dummy" | "final";
   typedOrderQty: string;
+  layoutNote?: string | null;
+  onReReadFresh?: () => void;
   onConfirm: (
     prevMap: Record<string, string>,
     orderChoice: "typed" | "file",
   ) => void;
   onCancel: () => void;
 }) {
+  const shellRef = useDialogShell(onCancel);
   const [prevMap, setPrevMap] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
     for (const s of multi.styles) {
@@ -1450,17 +1704,73 @@ function MultiConfirmDialog({
       aria-modal="true"
       aria-label="Multi-style packing list check results"
     >
-      <div className="flex h-full w-full flex-col bg-[var(--surface)] shadow-[var(--shadow)] sm:h-auto sm:max-h-[88vh] sm:max-w-2xl sm:rounded-[var(--radius)]">
-        <div className="flex-1 overflow-y-auto p-5">
+      <div
+        ref={shellRef}
+        className="flex h-full w-full flex-col bg-[var(--surface)] shadow-[var(--shadow)] sm:h-auto sm:max-h-[88vh] sm:max-w-2xl sm:rounded-[var(--radius)]"
+      >
+        <div className="flex-1 overflow-y-auto p-5 pb-8">
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
-            {target === "final" ? "Final" : "Dummy / Booking"} packing list —{" "}
+            {target === "final" ? "Final" : "Booking (dummy)"} packing list —{" "}
             {multi.styles.length} style{multi.styles.length === 1 ? "" : "s"} detected
+            <span className="bn-label block text-sm font-normal text-[var(--muted)]">
+              একাধিক স্টাইলের প্যাকিং লিস্ট
+            </span>
           </h2>
-          <p className="num mt-1 text-xs text-[var(--dim)]">{multi.debugText}</p>
+          <details className="mt-1">
+            <summary className="min-h-[44px] cursor-pointer py-2 text-sm font-semibold text-[var(--accent)]">
+              Parser details
+            </summary>
+            <p className="num text-xs text-[var(--dim)]">{multi.debugText}</p>
+            {multi.styles.map((s) => (
+              <p key={s.sheetName} className="num mt-0.5 text-xs text-[var(--dim)]">
+                {s.styleName}: {s.result.debug ? s.result.debug.text : "Parser: no debug"}
+              </p>
+            ))}
+          </details>
           <p className="mt-1 text-sm text-[var(--dim)]">
             Every style sheet in the workbook was checked. Please read each
             style, then choose. Nothing is guessed.
           </p>
+          {multi.styles.length > 1 ? (
+            <nav aria-label="Jump to a style" className="mt-2 flex flex-wrap gap-1.5">
+              {multi.styles.map((s) => (
+                <a
+                  key={s.sheetName}
+                  href={`#style-sec-${s.sheetName.replace(/[^a-zA-Z0-9]+/g, "-")}`}
+                  className="inline-flex min-h-[44px] items-center rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-[13px] font-semibold text-[var(--accent)]"
+                >
+                  {s.styleName}
+                </a>
+              ))}
+            </nav>
+          ) : null}
+          {multi.styles.length > 0 &&
+          multi.styles.every((s) => s.result.lines.every((l) => l.ok)) &&
+          multi.unreadableSheets.length === 0 ? (
+            <p className="mt-2 text-base font-bold" style={{ color: "var(--ok)" }}>
+              All styles pass ✓
+            </p>
+          ) : null}
+          {layoutNote ? (
+            <div
+              className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2"
+              style={{ borderColor: "var(--warn-border)", backgroundColor: "var(--warn-bg)" }}
+              role="status"
+            >
+              <p className="min-w-0 flex-1 text-sm font-semibold text-[var(--text)]">
+                {layoutNote}
+              </p>
+              {onReReadFresh ? (
+                <button
+                  type="button"
+                  onClick={onReReadFresh}
+                  className="btn-secondary min-h-[44px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+                >
+                  Re-read fresh
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {multi.unreadableSheets.length > 0 ? (
             <p
               className="mt-2 rounded-xl border px-3 py-2 text-base font-bold text-[var(--text)]"
@@ -1494,7 +1804,8 @@ function MultiConfirmDialog({
               return (
                 <section
                   key={s.sheetName}
-                  className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
+                  id={`style-sec-${s.sheetName.replace(/[^a-zA-Z0-9]+/g, "-")}`}
+                  className="scroll-mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
                   aria-label={`Style ${s.styleName}`}
                 >
                   <h3 className="font-display text-base font-extrabold text-[var(--text)]">
@@ -1503,9 +1814,6 @@ function MultiConfirmDialog({
                       (sheet: {s.sheetName})
                     </span>
                   </h3>
-                  <p className="num mt-0.5 text-xs text-[var(--dim)]">
-                    {s.result.debug ? s.result.debug.text : "Parser: no debug"}
-                  </p>
                   {grouped.map((g) => (
                     <div key={g.title} className="mt-3">
                       <p className="text-sm font-extrabold text-[var(--text)]">{g.title}</p>
@@ -1611,8 +1919,25 @@ function MultiConfirmDialog({
           </div>
           <div className="mt-4">
             <p className="text-base font-extrabold text-[var(--text)]">
-              Shipment totals that will fill the {target === "final" ? "Final" : "Dummy / Booking"} figures
+              Shipment totals that will fill the {target === "final" ? "Final" : "Booking"} figures
             </p>
+            {multi.styles.length > 1 ? (
+              <p className="num mt-1 text-sm text-[var(--dim)]">
+                Total = sum of styles above:{" "}
+                {multi.styles
+                  .map((s) => (s.seaQty != null ? fmtVal(s.seaQty, 0) : "—"))
+                  .join(" + ")}{" "}
+                = {fmtVal(t.seaQty, 0)} pcs · cartons{" "}
+                {multi.styles
+                  .map((s) => (s.cartons != null ? fmtVal(s.cartons, 0) : "—"))
+                  .join(" + ")}{" "}
+                = {fmtVal(t.cartons, 0)} · CBM{" "}
+                {multi.styles
+                  .map((s) => (s.cbm != null ? fmtVal(s.cbm, 2) : "—"))
+                  .join(" + ")}{" "}
+                = {fmtVal(t.cbm, 2)}
+              </p>
+            ) : null}
             <table className="mt-1.5 w-full border-collapse text-left">
               <tbody>
                 {totalRows.map((r) => (
@@ -1758,7 +2083,11 @@ function loadDraft(): DraftState | null {
       containerCount: str(p.containerCount),
       shipmentMode: str(p.shipmentMode) || "Sea",
       cutOffDate: str(p.cutOffDate),
-      orderQty: str(p.orderQty),
+      orderQty: (() => {
+        const rawQty = str(p.orderQty);
+        const n = parseNum(rawQty);
+        return n != null && n >= 0 ? fmtInputCommas(n, 0) : rawQty;
+      })(),
       tolerancePct: str(p.tolerancePct) || "0",
       dummy: set(p.dummy),
       fin: set(p.fin),
@@ -1774,6 +2103,105 @@ function loadDraft(): DraftState | null {
     };
   } catch {
     return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Version 5 preferences — one JSON value in the settings table (key
+// "app_prefs"), so every value below survives reload and is included
+// in the backup export automatically.
+// ---------------------------------------------------------------------------
+
+interface AppPrefs {
+  designation: string;
+  company: string;
+  defaultBuyer: string;
+  defaultMode: string;
+  defaultContainerType: string;
+  defaultContainerCount: string;
+  chaseDays: number;
+  sanityThresholdPct: number;
+  backupReminderDays: number;
+  largeText: boolean;
+  banglaLabels: boolean;
+  pdfDrafts: boolean;
+  pdfDetail: boolean;
+  ccHints: Record<string, string>;
+}
+
+const DEFAULT_PREFS: AppPrefs = {
+  designation: "",
+  company: "",
+  defaultBuyer: "",
+  defaultMode: "",
+  defaultContainerType: "",
+  defaultContainerCount: "",
+  chaseDays: 2,
+  sanityThresholdPct: 5,
+  backupReminderDays: 7,
+  largeText: false,
+  banglaLabels: true,
+  pdfDrafts: true,
+  pdfDetail: true,
+  ccHints: {},
+};
+
+function parsePrefs(raw: string): AppPrefs {
+  try {
+    const p = JSON.parse(raw || "{}") as Partial<AppPrefs>;
+    if (!p || typeof p !== "object") return DEFAULT_PREFS;
+    const str = (v: unknown): string => (typeof v === "string" ? v : "");
+    const num = (v: unknown, fallback: number): number =>
+      typeof v === "number" && Number.isFinite(v) ? v : fallback;
+    const hints: Record<string, string> = {};
+    if (p.ccHints && typeof p.ccHints === "object") {
+      for (const [k, v] of Object.entries(p.ccHints)) {
+        if (typeof v === "string") hints[k] = v;
+      }
+    }
+    return {
+      designation: str(p.designation),
+      company: str(p.company),
+      defaultBuyer: str(p.defaultBuyer),
+      defaultMode: str(p.defaultMode),
+      defaultContainerType: str(p.defaultContainerType),
+      defaultContainerCount: str(p.defaultContainerCount),
+      chaseDays: Math.max(0, Math.min(30, num(p.chaseDays, 2))),
+      sanityThresholdPct: Math.max(
+        1,
+        Math.min(50, num(p.sanityThresholdPct, 5)),
+      ),
+      backupReminderDays: Math.max(0, Math.min(365, num(p.backupReminderDays, 7))),
+      largeText: p.largeText === true,
+      banglaLabels: p.banglaLabels !== false,
+      pdfDrafts: p.pdfDrafts !== false,
+      pdfDetail: p.pdfDetail !== false,
+      ccHints: hints,
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+interface StatusOverride {
+  checkId: number;
+  poNumber: string;
+  result: string;
+  at: string;
+}
+
+function parseOverrides(raw: string): StatusOverride[] {
+  try {
+    const p: unknown = JSON.parse(raw || "[]");
+    if (!Array.isArray(p)) return [];
+    return p.filter(
+      (o): o is StatusOverride =>
+        !!o &&
+        typeof o === "object" &&
+        typeof (o as StatusOverride).checkId === "number",
+    );
+  } catch {
+    return [];
   }
 }
 
@@ -1902,6 +2330,65 @@ export function App() {
     { name: string; verdict: string; id: number | null; note: string }[]
   >([]);
   const [volumetricDraft, setVolumetricDraft] = useState("");
+  // ----- Version 5 state ------------------------------------------------------
+  const [moreOptionsOpen, setMoreOptionsOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("plc-more-options") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [visitedSteps, setVisitedSteps] = useState<ReadonlySet<number>>(
+    () => new Set([1]),
+  );
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | null>(null);
+  const showToast = (msg: string) => {
+    setToast(msg);
+    if (toastTimer.current != null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
+  };
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    body: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
+  const [undoState, setUndoState] = useState<{
+    label: string;
+    undo: () => void;
+  } | null>(null);
+  const undoTimer = useRef<number | null>(null);
+  const offerUndo = (label: string, undo: () => void) => {
+    setUndoState({ label, undo });
+    if (undoTimer.current != null) window.clearTimeout(undoTimer.current);
+    undoTimer.current = window.setTimeout(() => setUndoState(null), 10000);
+  };
+  const [historyStatus, setHistoryStatus] = useState<string>("all");
+  const [historyFrom, setHistoryFrom] = useState("");
+  const [historyTo, setHistoryTo] = useState("");
+  const [poError, setPoError] = useState<string | null>(null);
+  const [chaseOpen, setChaseOpen] = useState(false);
+  // Settings form drafts — synced from the saved values when they load
+  // or change on the server; typing never fights the sync because the
+  // saved values only change on Save.
+  const [desigDraft, setDesigDraft] = useState("");
+  const [companyDraft, setCompanyDraft] = useState("");
+  const [defBuyerDraft, setDefBuyerDraft] = useState("");
+  const [defModeDraft, setDefModeDraft] = useState("");
+  const [defCTypeDraft, setDefCTypeDraft] = useState("");
+  const [defCCountDraft, setDefCCountDraft] = useState("");
+  const [chaseDaysDraft, setChaseDaysDraft] = useState("2");
+  const [sanityDraft, setSanityDraft] = useState("5");
+  const [backupDaysDraft, setBackupDaysDraft] = useState("7");
+  const [ccRows, setCcRows] = useState<{ name: string; hint: string }[]>([]);
+  const [tolRows, setTolRows] = useState<{ buyer: string; pct: string }[]>([]);
+  const [newBuyerName, setNewBuyerName] = useState("");
+  const [layoutRename, setLayoutRename] = useState<Record<string, string>>({});
+  // The file behind the open multi-style dialog (for "Re-read fresh").
+  const pendingMultiFile = useRef<File | null>(null);
+  const [pendingMultiLayoutApplied, setPendingMultiLayoutApplied] =
+    useState(false);
 
   const resultsRef = useRef<HTMLDivElement>(null);
 
@@ -1909,6 +2396,62 @@ export function App() {
     const n = parseNum(tolerancePct);
     return n != null && n >= 0 ? n : 0;
   }, [tolerancePct]);
+
+  // ----- Version 5 preferences (server settings) -----------------------------
+  const allSettings = useQuery({
+    queryKey: ["allSettings"],
+    queryFn: () => api.getAllSettings({}),
+  });
+  const settingValue = (key: string): string =>
+    allSettings.data?.entries.find((e) => e.key === key)?.value ?? "";
+  const prefs = useMemo(
+    () => parsePrefs(settingValue("app_prefs")),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allSettings.data],
+  );
+  const statusOverrides = useMemo(
+    () => parseOverrides(settingValue("status_overrides")),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allSettings.data],
+  );
+  const saveSettingMutation = useMutation({
+    mutationFn: (args: { key: string; value: string }) =>
+      api.saveSetting(args),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["allSettings"] });
+    },
+    onError: (err) => {
+      setSettingsMsg(
+        err instanceof Error ? err.message : "Could not save the setting.",
+      );
+    },
+  });
+  const savePrefs = (patch: Partial<AppPrefs>, msg?: string) => {
+    saveSettingMutation.mutate({
+      key: "app_prefs",
+      value: JSON.stringify({ ...prefs, ...patch }),
+    });
+    if (msg) setSettingsMsg(msg);
+  };
+  // Cut-off countdown (also drives the verdict escalation + Chase).
+  const cutOff = useMemo(() => cutOffInfo(cutOffDate), [cutOffDate]);
+  const chaseActive = cutOff.days != null && cutOff.days <= prefs.chaseDays;
+  // Bangla labels toggle → <html data-bangla> (CSS hides .bn-label).
+  useEffect(() => {
+    document.documentElement.dataset.bangla = prefs.banglaLabels
+      ? "on"
+      : "off";
+  }, [prefs.banglaLabels]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "plc-more-options",
+        moreOptionsOpen ? "1" : "0",
+      );
+    } catch {
+      // ignore
+    }
+  }, [moreOptionsOpen]);
 
   // True when the last detail check left some style sheets unchecked
   // (this session's result, or a saved check's multi-sheet summary):
@@ -1946,10 +2489,11 @@ export function App() {
         stylesUnchecked,
         previousTotal,
         airTotal,
+        prefs.sanityThresholdPct,
       ),
     [
       poNumber, factory, orderQty, toleranceNum, dummy, fin, stylesUnchecked,
-      previousTotal, airTotal,
+      previousTotal, airTotal, prefs.sanityThresholdPct,
     ],
   );
 
@@ -2194,6 +2738,18 @@ export function App() {
         `Document check incomplete: ${detailStatus.docIncomplete} The file was not confirmed clean.`,
       );
     }
+    // Fix 3: a passed booking cut-off escalates to Hold — a revised
+    // booking plan is needed, not a simple amendment.
+    if (cutOff.state === "passed") {
+      holdReasons.push(
+        "Booking cut-off has passed — confirm new booking plan with buyer/forwarder before handover",
+      );
+    }
+    // Fix 5: an inspection that has not passed holds the shipment
+    // regardless of the figures.
+    if (inspectionResult === "fail" || inspectionResult === "re_inspection") {
+      holdReasons.push("Inspection has not passed — do not hand over");
+    }
     // Rule 3 driver: changed figures, or a cumulative excess beyond
     // tolerance — on the summary total (analysis marks that case
     // "hold" on its own; here it is an Amend driver) or on any style.
@@ -2208,10 +2764,15 @@ export function App() {
       ? "Detail check not run — summary figures only. Upload the final packing list file to run the detail check before handover."
       : null;
     let verdict: Verdict;
-    if (holdReasons.length > 0) {
-      verdict = "hold";
-    } else if (base.verdict === "incomplete") {
+    if (base.verdict === "incomplete") {
+      // Data-validity gate first (Fix 6): a blank, zero or gross < net
+      // figure is "Incomplete" per the help text — it outranks even a
+      // Hold driver, because no shipment judgement is possible until
+      // the figures themselves are valid. (A genuine short shipment
+      // with all figures valid still Holds via holdReasons below.)
       verdict = "incomplete";
+    } else if (holdReasons.length > 0) {
+      verdict = "hold";
     } else if (base.anyChange || excessBeyond) {
       // Rule 3 (document errors, if any, add "Corrected file required"
       // to the reasons below — they do not escalate this to Hold).
@@ -2236,7 +2797,7 @@ export function App() {
     let reasons: string[];
     if (verdict === "ok") {
       reasons = [
-        "All figures match the dummy / booking figures.",
+        "All figures match the booking figures.",
         "Final ship qty is not more than the order qty.",
         "Detail check passed and the document scan found no errors.",
       ];
@@ -2274,6 +2835,9 @@ export function App() {
         ...reasons.filter((r) => r !== detailNotRunWarning),
       ];
     }
+    // Fix 4: one list, no repeats — the same line never appears twice
+    // in the verdict card, the Warnings box, the drafts or the PDF.
+    reasons = [...new Set(reasons)];
     const strip = (s: string) => s.replace(/\.+$/, "");
     const reasonLine =
       verdict === "hold"
@@ -2300,7 +2864,25 @@ export function App() {
       correctionPending,
       detailNotRunWarning,
     };
-  }, [analysis, detailStatus, multiHoldReasons, multiAmendReasons, toleranceNum]);
+  }, [
+    analysis, detailStatus, multiHoldReasons, multiAmendReasons, toleranceNum,
+    cutOff, inspectionResult,
+  ]);
+
+  // Fix 6: while any typed figure is invalid (letters, a negative
+  // value), the drafts are blocked — a draft must never carry a
+  // negative or absurd figure.
+  const figuresInvalid =
+    FIELD_DEFS.some(
+      (d) =>
+        figureInputError(dummy[d.key]) != null ||
+        figureInputError(fin[d.key]) != null,
+    ) ||
+    figureInputError(orderQty) != null ||
+    figureInputError(previousQty) != null ||
+    figureInputError(airQty) != null ||
+    figureInputError(containerCount) != null ||
+    figureInputError(tolerancePct) != null;
 
   // Autosave the typed inputs on this device.
   useEffect(() => {
@@ -2397,7 +2979,7 @@ export function App() {
     reasons:
       effective.verdict === "ok"
         ? [
-            "All figures match the dummy / booking figures.",
+            "All figures match the booking figures.",
             "Final ship qty is not more than the order qty.",
             "Detail check passed and the document scan found no errors.",
           ]
@@ -2522,10 +3104,14 @@ export function App() {
 
   const handleSave = () => {
     if (poNumber.trim() === "") {
+      // Fix 26: the error is announced and focus moves to the field.
       setSaveError("Please type the PO number before saving.");
+      setPoError("PO number is required before saving.");
       setSaveMsg(null);
+      document.getElementById("po-number")?.focus();
       return;
     }
+    setPoError(null);
     setSaveError(null);
     setSaveMsg(null);
     // Keep this buyer's tolerance % saved alongside the check, so it is
@@ -2617,7 +3203,7 @@ export function App() {
       cmp("Final CBM", loaded.finalCbm, prev.finalCbm, 2);
       cmp("Final net weight", loaded.finalNetWeight, prev.finalNetWeight, 2);
       cmp("Final gross weight", loaded.finalGrossWeight, prev.finalGrossWeight, 2);
-      cmp("Dummy ship qty", loaded.dummyShipQty, prev.dummyShipQty, 0);
+      cmp("Booking ship qty", loaded.dummyShipQty, prev.dummyShipQty, 0);
       if (loaded.verdict !== prev.verdict) {
         lines.push(
           `Verdict: ${VERDICT_LABELS[prev.verdict]} → ${VERDICT_LABELS[loaded.verdict]} (changed since last version)`,
@@ -2647,7 +3233,9 @@ export function App() {
       setShipmentMode(c.shipmentMode || "Sea");
       setCutOffDate(c.cutOffDate);
       setTolerancePct(String(c.tolerancePct));
-      setOrderQty(numToStr(c.orderQty));
+      setOrderQty(
+        c.orderQty != null ? fmtInputCommas(c.orderQty, 0) : "",
+      );
       setDummy({
         shipQty: numToStrDec(c.dummyShipQty, 0),
         cartons: numToStrDec(c.dummyCartons, 0),
@@ -2775,6 +3363,72 @@ export function App() {
     return {} as Record<string, number>;
   }, [appSettings.data]);
 
+  // Sync the Settings form drafts from the saved values — but never
+  // stomp a field the user has edited since the last sync: a field is
+  // only overwritten while it still holds the previously synced value.
+  // (Without this guard, saving one setting — e.g. toggling a checkbox —
+  // would silently discard unsaved edits in every other field.)
+  const syncedPrefsRef = useRef<AppPrefs | null>(null);
+  useEffect(() => {
+    const prev = syncedPrefsRef.current;
+    syncedPrefsRef.current = prefs;
+    const keep = <T,>(draft: T, prevVal: T, nextVal: T): T =>
+      prev === null || draft === prevVal ? nextVal : draft;
+    setDesigDraft((d) => keep(d, prev?.designation ?? "", prefs.designation));
+    setCompanyDraft((d) => keep(d, prev?.company ?? "", prefs.company));
+    setDefBuyerDraft((d) => keep(d, prev?.defaultBuyer ?? "", prefs.defaultBuyer));
+    setDefModeDraft((d) => keep(d, prev?.defaultMode ?? "", prefs.defaultMode));
+    setDefCTypeDraft((d) =>
+      keep(d, prev?.defaultContainerType ?? "", prefs.defaultContainerType),
+    );
+    setDefCCountDraft((d) =>
+      keep(d, prev?.defaultContainerCount ?? "", prefs.defaultContainerCount),
+    );
+    setChaseDaysDraft((d) =>
+      keep(d, String(prev?.chaseDays ?? 2), String(prefs.chaseDays)),
+    );
+    setSanityDraft((d) =>
+      keep(
+        d,
+        String(prev?.sanityThresholdPct ?? 5),
+        String(prefs.sanityThresholdPct),
+      ),
+    );
+    setBackupDaysDraft((d) =>
+      keep(
+        d,
+        String(prev?.backupReminderDays ?? 7),
+        String(prefs.backupReminderDays),
+      ),
+    );
+    setCcRows((rows) => {
+      const prevJson = JSON.stringify(prev?.ccHints ?? {});
+      const rowsJson = JSON.stringify(Object.fromEntries(rows.map((r) => [r.name, r.hint])));
+      return prev === null || rowsJson === prevJson
+        ? Object.entries(prefs.ccHints).map(([name, hint]) => ({ name, hint }))
+        : rows;
+    });
+  }, [prefs]);
+  const syncedTolRef = useRef<Record<string, number> | null>(null);
+  useEffect(() => {
+    const prev = syncedTolRef.current;
+    syncedTolRef.current = buyerTolerances;
+    setTolRows((rows) => {
+      const edited = rows.some(
+        (r) =>
+          prev !== null &&
+          prev[r.buyer] != null &&
+          r.pct !== String(prev[r.buyer]),
+      );
+      return prev === null || !edited
+        ? Object.entries(buyerTolerances).map(([buyer, pct]) => ({
+            buyer,
+            pct: String(pct),
+          }))
+        : rows;
+    });
+  }, [buyerTolerances]);
+
   const savedLayoutForFactory = useMemo((): FactoryLayout | null => {
     const row = (layoutsQuery.data?.layouts ?? []).find(
       (l) => l.factory === factory.trim(),
@@ -2876,13 +3530,12 @@ export function App() {
       ),
     [containerType, containerCount, fin, dummy, capacities],
   );
-  const cutOff = useMemo(() => cutOffInfo(cutOffDate), [cutOffDate]);
   const detailWarnings = useMemo(
     () => detailResult?.warnings ?? [],
     [detailResult],
   );
 
-  const diffTableText = useMemo(() => {    const lines = ["Figure | Dummy | Final | Difference"];
+  const diffTableText = useMemo(() => {    const lines = ["Figure | Booking | Final | Difference"];
     for (const row of analysis.rows) {
       const unit = row.def.unit ? ` ${row.def.unit}` : "";
       lines.push(
@@ -2907,7 +3560,7 @@ export function App() {
       );
     }
     lines.push(`Shipment mode: ${shipmentMode}`);
-    if (cutOffDate) lines.push(`Booking cut-off date: ${cutOffDate}`);
+    if (cutOffDate) lines.push(`Booking cut-off date: ${fmtDateDisplay(cutOffDate)}`);
     if (containerGroup.trim()) lines.push(`Container group: ${containerGroup.trim()}`);
     if (inspectionDate || inspectionResult !== "not_yet") {
       lines.push(
@@ -2923,10 +3576,26 @@ export function App() {
     return lines;
   }, [poNumber, factory, buyer, style, invoiceNo, container, containerType, containerCount, shipmentMode, cutOffDate, analysis, excessLine, containerGroup, inspectionDate, inspectionResult, previousTotal, airTotal]);
 
+  // Letterhead sign-off (Fix 31a): the saved name, then the
+  // Designation and Company lines from Settings when they are filled.
   const signOff = useMemo(() => {
     const name = signatureName(signature);
-    return name ? `\nBest regards\n${name}` : "\nBest regards";
-  }, [signature]);
+    const lines = ["\nBest regards"];
+    if (name) lines.push(name);
+    if (prefs.designation.trim()) lines.push(prefs.designation.trim());
+    if (prefs.company.trim()) lines.push(prefs.company.trim());
+    return lines.join("\n");
+  }, [signature, prefs.designation, prefs.company]);
+
+  // Default Cc hint (Fix 31j): a copy-only line shown at the top of
+  // both drafts, from Settings, matched by buyer first, then factory.
+  const ccHintLine = useMemo(() => {
+    const b = buyer.trim();
+    const f = factory.trim();
+    const hint =
+      (b && prefs.ccHints[b]) || (f && prefs.ccHints[f]) || "";
+    return hint.trim() ? `Cc: ${hint.trim()}` : null;
+  }, [buyer, factory, prefs.ccHints]);
 
   // ----- Version 4 derived text: per-style tables, air, summaries ------------
   const activeSummaryText =
@@ -3028,11 +3697,30 @@ export function App() {
   const draftA = useMemo(() => {
     const po = poNumber.trim() || "—";
     const fac = factory.trim() || "—";
+    // Fix 2: the transport wording follows the shipment mode — an air
+    // shipment is never called a "sea-shipment booking".
+    const isAir = shipmentMode === "Air";
+    const transport = isAir
+      ? "air shipment"
+      : shipmentMode === "Sea-Air"
+        ? "sea-air shipment"
+        : "sea-shipment booking";
+    const cc: string[] = ccHintLine ? [ccHintLine, ""] : [];
+    const reasonsBlock: string[] = [
+      `Verdict: ${VERDICT_LABELS[effective.verdict]}`,
+      "Reasons:",
+      ...effective.reasons.slice(0, 5).map((r) => `- ${r}`),
+      ...(analysis.excessNote &&
+      !effective.reasons.includes(analysis.excessNote)
+        ? [`- ${analysis.excessNote}`]
+        : []),
+    ];
     // The heading always matches the body state: a correction request
     // when a correction is pending, an amendment request only when the
     // booking figures actually changed, a hold notice on Hold.
     if (effective.verdict === "ok" && !effective.correctionPending) {
       return [
+        ...cc,
         `Subject: Packing list confirmed – PO ${po} – ${fac}`,
         "",
         "Dear Merchandiser,",
@@ -3069,9 +3757,18 @@ export function App() {
       intro.push(
         `Please do not hand over the shipment for PO ${po} (${fac}) yet.`,
       );
+      // Fix 3: a passed cut-off needs a revised booking plan, not a
+      // simple amendment.
+      if (cutOff.state === "passed") {
+        intro.push(
+          "The booking cut-off has passed — please confirm a revised booking plan with the buyer/forwarder before handover.",
+        );
+      }
     } else if (analysis.anyChange) {
       intro.push(
-        `Please amend the sea-shipment booking for PO ${po} (${fac}, buyer ${buyer.trim() || "Payperwear"}). The booking was made with the dummy packing list figures, but the final packing list figures are different.`,
+        isAir
+          ? `Please amend the air shipment for PO ${po} (${fac}, buyer ${buyer.trim() || "Payperwear"}). The booking was made with the booking (dummy) packing list figures, but the final packing list figures are different.`
+          : `Please amend the ${transport} for PO ${po} (${fac}, buyer ${buyer.trim() || "Payperwear"}). The booking was made with the booking (dummy) packing list figures, but the final packing list figures are different.`,
       );
     }
     if (effective.correctionPending) {
@@ -3079,7 +3776,15 @@ export function App() {
         "The packing list file also needs correction and must be resent before handover — the items to correct are listed below.",
       );
     }
+    // Fix 1: under Hold or Incomplete (a failed inspection forces Hold,
+    // so it is covered too) the draft must never promise that handover
+    // will proceed — it ends with the correction request and the
+    // on-hold sentence. The "Handover will proceed…" line appears only
+    // on the OK draft above and on Amend drafts.
+    const onHold =
+      effective.verdict === "hold" || effective.verdict === "incomplete";
     return [
+      ...cc,
       `Subject: ${subject}`,
       "",
       "Dear Merchandiser,",
@@ -3094,33 +3799,71 @@ export function App() {
       ...(styleDiffText ? ["", styleDiffText] : []),
       ...(airWarningText ? ["", airWarningText] : []),
       "",
-      `Verdict: ${VERDICT_LABELS[effective.verdict]}`,
-      ...(effective.reasonLine ? [effective.reasonLine] : []),
+      ...reasonsBlock,
       ...(shortLine ? ["", shortLine] : []),
-      "",
-      "Handover will proceed after buyer approval of the final figures.",
       ...(activeCorrection ? ["", activeCorrection] : []),
+      "",
+      onHold
+        ? "Handover is on hold until the corrected file is received and buyer approval is confirmed."
+        : "Handover will proceed after buyer approval of the final figures.",
       signOff,
     ].join("\n");
-  }, [analysis, effective, shortLine, poNumber, factory, buyer, headerLines, diffTableText, signOff, activeCorrection, styleTableText, styleDiffText, airWarningText]);
+  }, [analysis, effective, shortLine, poNumber, factory, buyer, headerLines, diffTableText, signOff, activeCorrection, styleTableText, styleDiffText, airWarningText, shipmentMode, cutOff, ccHintLine]);
 
   const draftB = useMemo(() => {
     const po = poNumber.trim() || "—";
     const fac = factory.trim() || "—";
+    const cc: string[] = ccHintLine ? [ccHintLine, ""] : [];
+    const reasonsBlock: string[] = [
+      `Verdict: ${VERDICT_LABELS[effective.verdict]}`,
+      "Reasons:",
+      ...effective.reasons.slice(0, 5).map((r) => `- ${r}`),
+      ...(analysis.excessNote &&
+      !effective.reasons.includes(analysis.excessNote)
+        ? [`- ${analysis.excessNote}`]
+        : []),
+    ];
+    // Fix 1: under Hold, Draft B never requests booking approval — it
+    // is a buyer notification of the hold, with the reasons.
+    if (effective.verdict === "hold") {
+      return [
+        ...cc,
+        `Subject: Shipment on hold – PO ${po} – ${fac}`,
+        "",
+        "Dear Prince / Arifur Rahman,",
+        "",
+        `This is to notify you that the shipment for PO ${po} (${fac}) is currently on hold. Please do not approve handover yet. The reasons are below.`,
+        ...(cutOff.state === "passed"
+          ? [
+              "",
+              "The booking cut-off has passed — a revised booking plan will be confirmed with the buyer/forwarder.",
+            ]
+          : []),
+        "",
+        ...headerLines,
+        "",
+        "Difference table (final vs booking):",
+        diffTableText,
+        ...(styleTableText ? ["", styleTableText] : []),
+        ...(styleDiffText ? ["", styleDiffText] : []),
+        ...(airWarningText ? ["", airWarningText] : []),
+        "",
+        ...reasonsBlock,
+        ...(shortLine ? ["", shortLine] : []),
+        "",
+        "We will confirm as soon as the hold is cleared and the corrected file is received.",
+        signOff,
+      ].join("\n");
+    }
     // While a factory correction is pending, approval is stated as
     // subject to the corrected file — never a plain "OK to proceed".
     const approvalLine = effective.correctionPending
       ? "Approval is subject to the factory's corrected file — please treat any approval as conditional until the corrected packing list is received and checked."
-      : effective.verdict === "hold" &&
-          analysis.excessPcs != null &&
-          analysis.excessPcs > 0
-        ? "The final ship qty is over the order qty. Please confirm your approval covers the final figures, including the excess, before handover."
-        : effective.verdict === "hold"
-          ? "This shipment is on hold — please do not approve handover yet."
-          : effective.verdict === "tolerance"
-            ? "The excess over order is within our tolerance. Please confirm approval so the shipment can proceed."
-            : "Please confirm approval of these final figures. Thank you.";
+      : effective.verdict === "tolerance"
+        ? "The excess over order is within our tolerance. Please confirm approval so the shipment can proceed."
+        : "Please confirm approval of these final figures. Thank you.";
     return [
+      ...cc,
       `Subject: Booking approval request – PO ${po} – ${fac}`,
       "",
       "Dear Prince / Arifur Rahman,",
@@ -3135,13 +3878,12 @@ export function App() {
       ...(styleDiffText ? ["", styleDiffText] : []),
       ...(airWarningText ? ["", airWarningText] : []),
       "",
-      `Verdict: ${VERDICT_LABELS[effective.verdict]}`,
-      ...(effective.reasonLine ? [effective.reasonLine] : []),
+      ...reasonsBlock,
       approvalLine,
       ...(shortLine ? ["", shortLine] : []),
       signOff,
     ].join("\n");
-  }, [analysis, effective, shortLine, poNumber, factory, headerLines, diffTableText, signOff, styleTableText, styleDiffText, airWarningText]);
+  }, [analysis, effective, shortLine, poNumber, factory, headerLines, diffTableText, signOff, styleTableText, styleDiffText, airWarningText, cutOff, ccHintLine]);
 
   useEffect(() => {
     if (!emailAEdited) setEmailA(draftA);
@@ -3161,8 +3903,17 @@ export function App() {
       ...(effective.reasonLine ? [effective.reasonLine] : []),
       diffs ? `Changes: ${diffs}` : "Changes: none – all figures match",
       excessLine,
+      ...(styleCalcs.length > 0
+        ? [
+            "Per-style:",
+            ...styleCalcs.map(
+              (r) =>
+                `${r.styleName}: ship ${fmtVal(r.thisShip, 0)} pcs, balance ${fmtVal(r.balance, 0)} pcs`,
+            ),
+          ]
+        : []),
     ].join("\n");
-  }, [analysis, effective, poNumber, factory, excessLine]);
+  }, [analysis, effective, poNumber, factory, excessLine, styleCalcs]);
 
   const reportText = useMemo(() => {
     const lines: string[] = [
@@ -3174,27 +3925,40 @@ export function App() {
       "",
       `VERDICT: ${VERDICT_LABELS[effective.verdict].toUpperCase()}`,
     ];
-    if (effective.reasonLine) lines.push(effective.reasonLine);
     if (effective.verdict === "ok") {
-      lines.push("- All figures match the dummy / booking figures.");
+      lines.push("- All figures match the booking figures.");
       lines.push("- Final ship qty is not more than the order qty.");
       lines.push("- Detail check passed and the document scan found no errors.");
     } else {
-      for (const r of effective.reasons) lines.push(`- ${r}`);
-    }
-    if (analysis.issues.some((i) => !i.blocking)) {
-      lines.push("", "WARNINGS:");
-      for (const i of analysis.issues) {
-        if (!i.blocking) lines.push(`- ${i.text}`);
+      // Fix 15: when the booking figures were intentionally left blank
+      // (file-only check), the five "… is blank" lines collapse into
+      // one honest line.
+      const dummyAllBlank = FIELD_DEFS.every((d) => dummy[d.key].trim() === "");
+      for (const r of effective.reasons) {
+        if (dummyAllBlank && /^Booking .* is blank/.test(r)) continue;
+        lines.push(`- ${r}`);
+      }
+      if (dummyAllBlank) {
+        lines.push("- Dummy figures not provided — summary comparison skipped");
       }
     }
-    lines.push("", "SANITY CHECKS (Dummy → Final):");
+    const warnSeen = new Set(lines);
+    const extraWarnings = analysis.issues
+      .filter((i) => !i.blocking)
+      .map((i) => i.text)
+      .filter((t) => !warnSeen.has(`- ${t}`));
+    if (extraWarnings.length > 0) {
+      lines.push("", "WARNINGS:");
+      for (const t of extraWarnings) lines.push(`- ${t}`);
+    }
+    lines.push("", "SANITY CHECKS (Booking → Final):");
     for (const s of analysis.sanity) {
+      const dec = sanityDecimals(s.key);
       lines.push(
-        `- ${s.label}: ${s.dummy == null ? "—" : s.dummy.toFixed(3)} ${s.unit} → ${s.final == null ? "—" : s.final.toFixed(3)} ${s.unit}${s.changePct != null ? ` (${fmtPct(s.changePct)})` : ""}${s.suspicious ? " — POSSIBLE TYPING MISTAKE" : ""}`,
+        `- ${s.label}: ${s.dummy == null ? "—" : s.dummy.toFixed(dec)} ${s.unit} → ${s.final == null ? "—" : s.final.toFixed(dec)} ${s.unit}${s.changePct != null ? ` (${fmtPct(s.changePct)})` : ""}${s.suspicious ? " — POSSIBLE TYPING MISTAKE" : ""}`,
       );
     }
-    if (fit.lines.length > 0) {
+    if (fit.lines.length > 0 && shipmentMode !== "Air") {
       lines.push("", "CONTAINER FIT (typical capacity):");
       for (const l of fit.lines) lines.push(`- ${l}`);
     }
@@ -3211,9 +3975,17 @@ export function App() {
       lines.push("", "PER-STYLE DIFFERENCES (booking workbook vs final workbook):");
       for (const l of styleDiffText.split("\n")) lines.push(l);
     }
-    if (airWarningText) lines.push("", `AIR: ${airWarningText}`);
+    if (shipmentMode === "Air" || airTotal > 0 || airWarningText) {
+      lines.push("", "AIR FREIGHT:");
+      if (volumetric != null) {
+        lines.push(
+          `- Volumetric weight: ${fmtVal(volumetric.kg, 2)} kg (CBM × ${volumetricFactor} kg per CBM); gross weight ${fmtVal(volumetric.gross, 2)} kg.`,
+        );
+      }
+      if (airWarningText) lines.push(`- ${airWarningText}`);
+    }
     return lines.join("\n");
-  }, [analysis, effective, headerLines, diffTableText, fit, detailResult, savedDetailSummary, styleTableText, styleDiffText, airWarningText]);
+  }, [analysis, effective, headerLines, diffTableText, fit, detailResult, savedDetailSummary, styleTableText, styleDiffText, airWarningText, shipmentMode, volumetric, volumetricFactor, airTotal, dummy]);
 
   // ----- handlers ---------------------------------------------------------------
   const copyText = async (text: string, which: string) => {
@@ -3288,19 +4060,27 @@ export function App() {
       };
 
       line("Packing List Check Report", 16, true, 2);
+      // Fix 31a: the PDF header carries the Settings letterhead.
+      const letterhead = [
+        signatureName(signature),
+        prefs.designation.trim(),
+        prefs.company.trim(),
+      ].filter((l) => l !== "");
+      for (const l of letterhead) line(l, 11, true, 0.5);
+      if (letterhead.length > 0) y += 2;
       line(
-        `Checked: ${new Date().toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}`,
+        `Checked: ${fmtDateTimeDisplay(new Date().toISOString())}`,
         10,
         false,
         3,
       );
       for (const h of headerLines) line(h, 11, false, 0.5);
       y += 3;
-      line("Comparison (Dummy vs Final)", 12, true, 1);
+      line("Comparison (Booking vs Final)", 12, true, 1);
       for (const t of diffTableText.split("\n")) tableLine(t);
       y += 3;
       line(`VERDICT: ${verdictHeading}`, 13, true, 1);
-      for (const r of displayReasons) line(`- ${r}`, 10.5, false, 0.5);
+      for (const r of pdfReasons) line(`- ${r}`, 10.5, false, 0.5);
       const notes = analysis.issues.filter((i) => !i.blocking);
       if (notes.length > 0) {
         y += 2;
@@ -3308,26 +4088,42 @@ export function App() {
         for (const n of notes) line(`- ${n.text}`, 10.5, false, 0.5);
       }
       y += 2;
-      line("Sanity checks (Dummy -> Final)", 12, true, 1);
+      line("Sanity checks (Booking -> Final)", 12, true, 1);
       for (const s of analysis.sanity) {
+        const dec = sanityDecimals(s.key);
         tableLine(
-          `${s.label}: ${s.dummy == null ? "—" : s.dummy.toFixed(3)} ${s.unit} -> ${s.final == null ? "—" : s.final.toFixed(3)} ${s.unit}${s.changePct != null ? ` (${fmtPct(s.changePct)})` : ""}${s.suspicious ? " — POSSIBLE TYPING MISTAKE" : ""}`,
+          `${s.label}: ${s.dummy == null ? "—" : s.dummy.toFixed(dec)} ${s.unit} -> ${s.final == null ? "—" : s.final.toFixed(dec)} ${s.unit}${s.changePct != null ? ` (${fmtPct(s.changePct)})` : ""}${s.suspicious ? " — POSSIBLE TYPING MISTAKE" : ""}`,
         );
       }
-      if (fit.lines.length > 0) {
+      // Fix 15 + 31i: Container / Air section; sea container fit is
+      // hidden in Air mode, air freight gets its own lines.
+      if (shipmentMode !== "Air" && fit.lines.length > 0) {
         y += 2;
         line("Container fit (typical capacity)", 12, true, 1);
         for (const l of fit.lines) line(`- ${l}`, 10.5, false, 0.5);
       }
+      if (shipmentMode === "Air" || airTotal > 0 || airWarningText) {
+        y += 2;
+        line("Air freight", 12, true, 1);
+        if (volumetric != null) {
+          line(
+            `- Volumetric weight: ${fmtVal(volumetric.kg, 2)} kg (CBM x ${volumetricFactor} kg per CBM); gross weight ${fmtVal(volumetric.gross, 2)} kg.`,
+            10.5,
+            false,
+            0.5,
+          );
+        }
+        if (airWarningText) line(`- ${airWarningText}`, 10.5, false, 0.5);
+      }
       const detailText = activeSummaryText;
-      if (detailText) {
+      if (detailText && prefs.pdfDetail) {
         y += 2;
         line("Detail check (packing list file)", 12, true, 1);
         for (const l of detailText.split("\n")) line(`- ${l}`, 10.5, false, 0.5);
       }
       if (styleTableText) {
         y += 2;
-        line("Per-style breakdown", 12, true, 1);
+        line("Per-style results", 12, true, 1);
         for (const l of styleTableText.split("\n")) tableLine(l);
       }
       if (styleDiffText) {
@@ -3335,9 +4131,15 @@ export function App() {
         line("Per-style differences (booking vs final workbook)", 12, true, 1);
         for (const l of styleDiffText.split("\n")) line(`- ${l}`, 10.5, false, 0.5);
       }
-      if (airWarningText) {
+      // Fix 31i: the email drafts are part of the PDF unless switched
+      // off in Settings.
+      if (prefs.pdfDrafts) {
+        y += 3;
+        line("Draft A — to factory merchandiser", 12, true, 1);
+        for (const l of draftA.split("\n")) line(l, 10, false, 0.3);
         y += 2;
-        line(`Air: ${airWarningText}`, 10.5, false, 0.5);
+        line("Draft B — to buyer (Payperwear)", 12, true, 1);
+        for (const l of draftB.split("\n")) line(l, 10, false, 0.3);
       }
       doc.save(`packing-check-${poNumber.trim() || "po"}.pdf`);
     } catch {
@@ -3367,6 +4169,11 @@ export function App() {
         };
         const multi = await readMultiStyleFile(file, current, savedLayoutForFactory);
         if (multi.styles.length > 0) {
+          pendingMultiFile.current = file;
+          setPendingMultiLayoutApplied(
+            savedLayoutForFactory != null &&
+              savedLayoutForFactory.version >= LAYOUT_VERSION,
+          );
           setPendingMulti({ multi, source: `file "${file.name}"`, target });
           return;
         }
@@ -3440,7 +4247,7 @@ export function App() {
         const fileOrderNum = parseNum(result.orderQty);
         const fileOrderStr =
           fileOrderNum != null
-            ? String(Math.round(fileOrderNum))
+            ? fmtInputCommas(Math.round(fileOrderNum), 0)
             : result.orderQty;
         if (fileOrderStr !== orderQty) {
           if (orderChoice === "file") {
@@ -3698,7 +4505,7 @@ export function App() {
       setSavedDetailSummary("");
       setLoadedBreakdown([]);
       if (t.orderQty != null && orderChoice === "file") {
-        const fileOrderStr = String(Math.round(t.orderQty));
+        const fileOrderStr = fmtInputCommas(Math.round(t.orderQty), 0);
         if (fileOrderStr !== orderQty) {
           setOrderQty(fileOrderStr);
           setOrderHighlight({ old: orderQty, next: fileOrderStr });
@@ -3746,10 +4553,34 @@ export function App() {
       setChangeNotes(notes);
       setUploadMsgs((m) => ({
         ...m,
-        dummy: `Dummy / Booking figures filled from the booking workbook (${multi.styles.length} style${multi.styles.length === 1 ? "" : "s"} checked). Please check the numbers above.`,
+        dummy: `Booking figures filled from the booking workbook (${multi.styles.length} style${multi.styles.length === 1 ? "" : "s"} checked). Please check the numbers above.`,
       }));
     }
     setPendingMulti(null);
+  };
+
+  // Fix 8: re-read the open dialog's file with no saved layout, so the
+  // user can compare a fresh parse against the layout-applied one.
+  const reReadFreshMulti = async () => {
+    const file = pendingMultiFile.current;
+    if (!file || !pendingMulti) return;
+    try {
+      const current = {
+        finalCartons: parseNum(fin.cartons),
+        finalShipQty: parseNum(fin.shipQty),
+        finalCbm: parseNum(fin.cbm),
+        invoiceNo: invoiceNo || null,
+        poNumber: poNumber || null,
+      };
+      const multi = await readMultiStyleFile(file, current, null);
+      if (multi.styles.length > 0) {
+        setPendingMulti({ ...pendingMulti, multi });
+        setPendingMultiLayoutApplied(false);
+        showToast("Re-read fresh — no saved layout used.");
+      }
+    } catch {
+      showToast("Could not re-read the file fresh.");
+    }
   };
 
   const runBatchFile = async (file: File, index: number, list: File[]) => {
@@ -3780,6 +4611,8 @@ export function App() {
         else setBatchQueue([]);
         return;
       }
+      pendingMultiFile.current = file;
+      setPendingMultiLayoutApplied(false);
       setPendingMulti({
         multi,
         source: `file "${file.name}"`,
@@ -3812,6 +4645,9 @@ export function App() {
   };
 
   const cancelPendingMulti = () => {
+    // Fix 21: cancelling a confirm never touches the typed figures —
+    // and never saves a factory layout (layouts save on confirm only).
+    showToast("Cancelled — your typed figures are unchanged");
     if (pendingMulti?.batchIndex != null) {
       const idx = pendingMulti.batchIndex;
       setBatchResults((rs) => [
@@ -3840,7 +4676,7 @@ export function App() {
     const parsed = parsePastedText(pasteText);
     if (parsed.filledCount === 0 && !parsed.orderQty && !parsed.poNumber) {
       setPasteMsg(
-        "Could not find figures in the pasted text. Use one line per figure, like “Ship qty: 86,450”.",
+        "Could not find figures in the pasted text. Use one line per figure, like “Ship qty: 86,450”, or one line like “Ship 86,450 cartons: 1002 CBM 62.30 NW 14875.40 GW 16395.80”.",
       );
       return;
     }
@@ -3880,7 +4716,12 @@ export function App() {
       notes.push(
         `Order qty: ${orderQty === "" ? "blank" : fmtVal(parseNum(orderQty), 0)} → ${fmtVal(parseNum(parsed.orderQty), 0)} (from ${pendingImport.source})`,
       );
-      setOrderQty(parsed.orderQty);
+      setOrderQty(
+        (() => {
+          const n = parseNum(parsed.orderQty);
+          return n != null ? fmtInputCommas(n, 0) : parsed.orderQty;
+        })(),
+      );
       setOrderHighlight({ old: orderQty, next: parsed.orderQty });
     }
     if (parsed.poNumber && parsed.poNumber.trim() !== poNumber.trim()) {
@@ -3906,13 +4747,15 @@ export function App() {
   const handleNew = () => {
     setPoNumber("");
     setFactory("Ahsan Composite");
-    setBuyer("Payperwear");
+    // Fix 31b: a new check opens with the Settings defaults (buyer,
+    // shipment mode, container type + count) — all still editable.
+    setBuyer(prefs.defaultBuyer.trim() || "Payperwear");
     setStyle("");
     setInvoiceNo("");
     setContainer("");
-    setContainerType("");
-    setContainerCount("");
-    setShipmentMode("Sea");
+    setContainerType(prefs.defaultContainerType);
+    setContainerCount(prefs.defaultContainerCount);
+    setShipmentMode(prefs.defaultMode || "Sea");
     setCutOffDate("");
     setOrderQty("");
     setTolerancePct("0");
@@ -4075,15 +4918,22 @@ export function App() {
     const q = historySearch.trim().toLowerCase();
     return all.filter((c) => {
       if (historyVerdict !== "all" && c.verdict !== historyVerdict) return false;
+      if (historyStatus !== "all" && c.status !== historyStatus) return false;
       if (historyGroup !== "all" && (c.containerGroup || "") !== historyGroup) {
         return false;
       }
+      const createdDay = c.createdAt.slice(0, 10);
+      if (historyFrom && createdDay < historyFrom) return false;
+      if (historyTo && createdDay > historyTo) return false;
       if (q && !c.poNumber.toLowerCase().includes(q) && !c.factory.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [history.data, historySearch, historyVerdict, historyGroup]);
+  }, [
+    history.data, historySearch, historyVerdict, historyGroup,
+    historyStatus, historyFrom, historyTo,
+  ]);
 
   const historyGroups = useMemo(() => {
     const set = new Set<string>();
@@ -4093,21 +4943,26 @@ export function App() {
     return [...set].sort();
   }, [history.data]);
 
-  // Group view totals + container fit on the group total.
+  // Group view totals + container fit on the group total. Fix 10:
+  // totals always cover the WHOLE group; the filtered count is shown
+  // alongside when search/filters narrow the list.
   const groupTotals = useMemo(() => {
     if (historyGroup === "all") return null;
-    const rows = filteredHistory;
+    const rows = (history.data?.checks ?? []).filter(
+      (c) => (c.containerGroup || "") === historyGroup,
+    );
     const sum = (pick: (c: HistoryItem) => number | null) =>
       rows.reduce((a, c) => a + (pick(c) ?? 0), 0);
     return {
       count: rows.length,
+      filteredCount: filteredHistory.length,
       pcs: sum((c) => c.finalShipQty),
       cartons: sum((c) => c.finalCartons),
       cbm: Math.round(sum((c) => c.finalCbm) * 100) / 100,
       net: Math.round(sum((c) => c.finalNetWeight) * 100) / 100,
       gross: Math.round(sum((c) => c.finalGrossWeight) * 100) / 100,
     };
-  }, [historyGroup, filteredHistory]);
+  }, [historyGroup, history.data, filteredHistory]);
   const groupFit = useMemo(() => {
     if (!groupTotals) return null;
     return containerFit(
@@ -4126,10 +4981,20 @@ export function App() {
       const rows = filteredHistory.map((c) => ({
         PO: c.poNumber,
         Factory: c.factory,
-        Date: new Date(c.createdAt).toLocaleString("en-GB"),
+        Date: fmtDateTimeDisplay(c.createdAt),
         Verdict: VERDICT_LABELS[c.verdict],
         Status: STATUS_OPTIONS.find((s) => s.value === c.status)?.label ?? c.status,
         Version: c.version,
+        Order: c.orderQty ?? "",
+        Ship: c.finalShipQty ?? "",
+        Cartons: c.finalCartons ?? "",
+        CBM: c.finalCbm ?? "",
+        Net: c.finalNetWeight ?? "",
+        Gross: c.finalGrossWeight ?? "",
+        "Excess/Balance":
+          c.orderQty != null && c.finalShipQty != null
+            ? c.finalShipQty - c.orderQty
+            : "",
       }));
       const ws = XLSX.utils.json_to_sheet(rows);
       const wb = XLSX.utils.book_new();
@@ -4170,15 +5035,224 @@ export function App() {
     }
   };
 
+  // Fix 5: handing over while the inspection has not passed needs an
+  // explicit confirmation, and the override is recorded.
+  const handleStatusChange = (item: HistoryItem, next: CheckStatus) => {
+    if (next === "handed_over" && item.inspectionResult !== "pass") {
+      const label =
+        INSPECTION_OPTIONS.find((o) => o.value === item.inspectionResult)
+          ?.label ?? item.inspectionResult;
+      setConfirmState({
+        title: "Hand over anyway?",
+        body: `Inspection result is ${label}. Mark handed over anyway?`,
+        confirmLabel: "Mark handed over anyway",
+        onConfirm: () => {
+          statusMutation.mutate({ id: item.id, status: next });
+          saveSettingMutation.mutate({
+            key: "status_overrides",
+            value: JSON.stringify([
+              ...statusOverrides,
+              {
+                checkId: item.id,
+                poNumber: item.poNumber,
+                result: label,
+                at: new Date().toISOString(),
+              },
+            ]),
+          });
+        },
+      });
+      return;
+    }
+    statusMutation.mutate({ id: item.id, status: next });
+  };
+
+  // Fix 11: History delete asks first, then offers a 10-second Undo
+  // (the check is re-saved from a snapshot taken before deleting).
+  const handleDeleteCheck = (item: HistoryItem) => {
+    setConfirmState({
+      title: `Delete check for PO ${item.poNumber}?`,
+      body: "The saved check will be removed from My checks. You can undo for 10 seconds after deleting.",
+      confirmLabel: "Delete check",
+      onConfirm: () => {
+        void (async () => {
+          let snapshot: SavedCheck = null;
+          try {
+            const res = await api.getCheck({ id: item.id });
+            snapshot = res.check;
+          } catch {
+            snapshot = null;
+          }
+          deleteMutation.mutate(item.id);
+          if (snapshot) {
+            const s = snapshot;
+            offerUndo(`Check for PO ${item.poNumber} deleted`, () => {
+              void api
+                .saveCheck({
+                  poNumber: s.poNumber,
+                  factory: s.factory,
+                  buyer: s.buyer,
+                  style: s.style,
+                  invoiceNo: s.invoiceNo,
+                  container: s.container,
+                  shipmentMode: s.shipmentMode,
+                  cutOffDate: s.cutOffDate,
+                  tolerancePct: s.tolerancePct,
+                  orderQty: s.orderQty,
+                  dummyShipQty: s.dummyShipQty,
+                  dummyCartons: s.dummyCartons,
+                  dummyCbm: s.dummyCbm,
+                  dummyNetWeight: s.dummyNetWeight,
+                  dummyGrossWeight: s.dummyGrossWeight,
+                  finalShipQty: s.finalShipQty,
+                  finalCartons: s.finalCartons,
+                  finalCbm: s.finalCbm,
+                  finalNetWeight: s.finalNetWeight,
+                  finalGrossWeight: s.finalGrossWeight,
+                  verdict: s.verdict,
+                  reasons: s.reasons,
+                  detailSummary: s.detailSummary,
+                  containerType: s.containerType,
+                  containerCount: s.containerCount,
+                  previousQty: s.previousQty,
+                  airQty: s.airQty,
+                  containerGroup: s.containerGroup,
+                  inspectionDate: s.inspectionDate,
+                  inspectionResult: s.inspectionResult,
+                  styleBreakdown: s.styleBreakdown,
+                })
+                .then(() =>
+                  queryClient.invalidateQueries({ queryKey: ["checks"] }),
+                )
+                .catch(() => undefined);
+            });
+          }
+        })();
+      },
+    });
+  };
+
+  // Fix 12: a History card needs a chase when its booking cut-off is
+  // within the Settings chase window (or passed) and it is not handed
+  // over — or when it has sat "Sent to factory" for over 2 working days.
+  const itemNeedsChase = (item: HistoryItem): boolean => {
+    if (item.status === "handed_over") return false;
+    const cut = cutOffInfo(item.cutOffDate);
+    if (cut.days != null && cut.days <= prefs.chaseDays) return true;
+    return (
+      item.status === "sent_factory" &&
+      workingDaysBetween(item.statusChangedAt ?? item.createdAt) > 2
+    );
+  };
+
+  // Fix 11: container-capacity validation — every value must be
+  // more than 0; implausible orderings (40ft > 40HQ, 20ft > 40ft)
+  // warn but do not block.
+  const capacityMessages = (() => {
+    const caps = capacityDraft ?? capacities;
+    const msgs: string[] = [];
+    for (const t of CONTAINER_TYPES) {
+      const c = caps[t];
+      if (!c || !(c.cbm > 0) || !(c.grossKg > 0)) {
+        msgs.push(
+          `${t}: capacity (CBM) and max gross weight must each be more than 0.`,
+        );
+      }
+    }
+    if (
+      caps["40ft"] &&
+      caps["40HQ"] &&
+      caps["40ft"].cbm > caps["40HQ"].cbm
+    ) {
+      msgs.push(
+        "Warning: 40ft CBM capacity is larger than 40HQ — a 40HQ normally holds more. Please check.",
+      );
+    }
+    if (caps["20ft"] && caps["40ft"] && caps["20ft"].cbm > caps["40ft"].cbm) {
+      msgs.push("Warning: 20ft CBM capacity is larger than 40ft. Please check.");
+    }
+    return msgs;
+  })();
+  const capacityInvalid = capacityMessages.some((m) =>
+    m.includes("must each be more than 0"),
+  );
+
   const chaseDraftFor = (item: HistoryItem): string => {
     const name = signatureName(signature);
     const sign = name ? `\nBest regards\n${name}` : "\nBest regards";
     return [
       `Hello, a gentle follow-up on PO ${item.poNumber}${item.factory ? ` (${item.factory})` : ""}.`,
-      "The packing list check was sent earlier and we are still waiting for confirmation. Please confirm the booking amendment to the final figures and the buyer approval, so the shipment can proceed to handover. Thank you.",
+      item.cutOffDate
+        ? `Booking cut-off: ${fmtDateDisplay(item.cutOffDate)}.`
+        : "Booking cut-off: not set.",
+      `Open items: verdict ${VERDICT_LABELS[item.verdict]}, status ${statusLabel(item.status)} — still waiting for the booking amendment / corrected file and the buyer approval.`,
+      "Please confirm the booking amendment to the final figures and the buyer approval, so the shipment can proceed to handover. Thank you.",
       sign,
     ].join("\n");
   };
+
+  // Fix 4: ONE warnings system. Every active warning — document,
+  // detail, short shipment, excess, container/air, cut-off, sanity,
+  // inspection, blanks — is listed once, in this priority order.
+  const allWarnings = useMemo(() => {
+    const list: { rank: number; text: string }[] = [];
+    const seen = new Set<string>();
+    const add = (rank: number, text: string | null | undefined) => {
+      if (!text || seen.has(text)) return;
+      seen.add(text);
+      list.push({ rank, text });
+    };
+    for (const e of detailStatus.docErrors) add(0, `Document error: ${e}`);
+    if (detailStatus.docIncomplete) {
+      add(
+        0,
+        `Document check incomplete: ${detailStatus.docIncomplete} The file was not confirmed clean.`,
+      );
+    }
+    for (const p of detailStatus.problems) {
+      add(0, `Detail check problem — ${p}`);
+    }
+    for (const w of detailWarnings) add(0, w);
+    if (effective.detailNotRunWarning) add(0, effective.detailNotRunWarning);
+    if (shortLine) add(1, shortLine);
+    for (const r of effective.reasons) {
+      if (r.startsWith("Short shipment")) add(1, r);
+    }
+    if (analysis.excessNote) add(2, analysis.excessNote);
+    if (fit.status === "over") {
+      for (const l of fit.lines) add(3, l);
+    }
+    if (airWarningText) add(3, airWarningText);
+    if (cutOff.state === "passed") {
+      add(
+        4,
+        "Booking cut-off has passed — confirm new booking plan with buyer/forwarder before handover",
+      );
+    } else if (
+      cutOff.days != null &&
+      cutOff.days <= prefs.chaseDays &&
+      cutOff.state !== "none"
+    ) {
+      add(
+        4,
+        `${cutOff.text} — booking cut-off ${fmtDateDisplay(cutOffDate)}: chase the booking confirmation.`,
+      );
+    }
+    for (const w of analysis.sanityWarnings) add(5, w);
+    for (const i of analysis.issues) {
+      if (!i.blocking) add(5, i.text);
+    }
+    if (inspectionResult === "fail" || inspectionResult === "re_inspection") {
+      add(6, "Inspection has not passed — do not hand over");
+    }
+    for (const r of analysis.incompleteReasons) add(6, r);
+    return list
+      .sort((a, b) => a.rank - b.rank)
+      .map((w) => w.text);
+  }, [
+    detailStatus, detailWarnings, shortLine, effective, analysis, fit,
+    airWarningText, cutOff, cutOffDate, prefs.chaseDays, inspectionResult,
+  ]);
 
   const verdictStyle = (
     v: Verdict,
@@ -4200,11 +5274,12 @@ export function App() {
           tile: "var(--amber-tile)",
         };
       case "incomplete":
+        // Neutral grey-blue — deliberately distinct from Amend amber.
         return {
-          border: "var(--border)",
-          bg: "var(--surface-alt)",
-          ink: "var(--dim)",
-          tile: "var(--muted)",
+          border: "var(--inc-border)",
+          bg: "var(--inc-bg)",
+          ink: "var(--inc)",
+          tile: "var(--inc)",
         };
       default:
         return {
@@ -4219,10 +5294,7 @@ export function App() {
   // OK and there is no warning or problem anywhere below it. Any
   // warning — sanity, detail, document or non-blocking issue — takes
   // the green fill away.
-  const warningCount =
-    detailWarnings.length +
-    analysis.sanityWarnings.length +
-    analysis.issues.filter((i) => !i.blocking).length;
+  const warningCount = allWarnings.length;
   const vs =
     effective.verdict === "ok" && warningCount > 0
       ? verdictStyle("tolerance")
@@ -4230,6 +5302,62 @@ export function App() {
   const factoryIsListed = FACTORIES.includes(factory);
 
   const displayReasons = effective.reasons;
+
+  // Verdict-card bullets: the detail-not-run warning already shows as
+  // its own callout in the card, so it is not repeated as a bullet; the
+  // card shows at most 5 bullets in total (excess note included).
+  const cardBullets = [
+    ...(effective.detailNotRunWarning
+      ? displayReasons.filter((r) => r !== effective.detailNotRunWarning)
+      : displayReasons),
+    ...(analysis.excessNote &&
+    !displayReasons.includes(analysis.excessNote) &&
+    analysis.excessNote !== effective.detailNotRunWarning
+      ? [analysis.excessNote]
+      : []),
+  ].slice(0, 5);
+
+  // Fix 15 (PDF/report): a file-only check (booking figures left blank
+  // on purpose) shows one line instead of five "… is blank" lines.
+  const dummyAllBlank = FIELD_DEFS.every((d) => dummy[d.key].trim() === "");
+  const pdfReasons = dummyAllBlank
+    ? [
+        ...displayReasons.filter((r) => !/^Booking .* is blank/.test(r)),
+        "Dummy figures not provided — summary comparison skipped",
+      ]
+    : displayReasons;
+
+  // Fix 12: copy-only chase drafts for the check on screen — factory
+  // (confirm the booking amendment / corrected file) and buyer
+  // (confirm approval), each with PO, cut-off date and open items.
+  const currentChaseDrafts = {
+    factory: [
+      `Subject: Chase — booking confirmation needed – PO ${poNumber.trim() || "—"} – ${factory.trim() || "—"}`,
+      "",
+      "Dear Merchandiser,",
+      "",
+      `A gentle follow-up on PO ${poNumber.trim() || "—"}. The booking cut-off is ${cutOffDate ? fmtDateDisplay(cutOffDate) : "not set"} and the shipment is not yet cleared for handover.`,
+      "",
+      "Open items:",
+      ...displayReasons.slice(0, 5).map((r) => `- ${r}`),
+      "",
+      "Please confirm the booking amendment to the final figures (and send the corrected packing list file if one was requested) so the shipment can proceed. Thank you.",
+      signOff,
+    ].join("\n"),
+    buyer: [
+      `Subject: Chase — approval needed – PO ${poNumber.trim() || "—"} – ${factory.trim() || "—"}`,
+      "",
+      "Dear Prince / Arifur Rahman,",
+      "",
+      `A gentle follow-up on PO ${poNumber.trim() || "—"}. The booking cut-off is ${cutOffDate ? fmtDateDisplay(cutOffDate) : "not set"}.`,
+      "",
+      "Open items:",
+      ...displayReasons.slice(0, 5).map((r) => `- ${r}`),
+      "",
+      "Please confirm approval of the final figures so the shipment can proceed to handover. Thank you.",
+      signOff,
+    ].join("\n"),
+  };
 
   const verdictHeading =
     effective.verdict === "hold" && effective.shortHeading
@@ -4267,6 +5395,9 @@ export function App() {
     const next = Math.min(6, Math.max(1, n));
     setWizardStep(next);
     setMaxStep((m) => Math.max(m, next));
+    // Fix 24: a step earns its green tick only once it has been
+    // visited AND its required fields are complete.
+    setVisitedSteps((s) => new Set(s).add(next));
     window.scrollTo({ top: 0 });
   };
   const canGoStep = (n: number) =>
@@ -4289,7 +5420,17 @@ export function App() {
     hold: allChecks.filter((c) => c.verdict === "hold").length,
     factories: new Set(allChecks.map((c) => c.factory).filter(Boolean)).size,
   };
-  const recentChecks = allChecks.slice(0, 5);
+  // Fix 14: repeated saves of one PO merge into a single card — the
+  // latest version, with the count of saved versions for that PO.
+  const recentChecks = (() => {
+    const seen = new Map<string, { item: HistoryItem; count: number }>();
+    for (const c of allChecks) {
+      const e = seen.get(c.poNumber);
+      if (e) e.count++;
+      else seen.set(c.poNumber, { item: c, count: 1 });
+    }
+    return [...seen.values()].slice(0, 5);
+  })();
   const statusLabel = (s: CheckStatus) =>
     STATUS_OPTIONS.find((o) => o.value === s)?.label ?? s;
 
@@ -4360,7 +5501,10 @@ export function App() {
     </span>
   );
   return (
-    <div className="min-h-screen bg-[var(--bg)] md:flex">
+    <div
+      className="min-h-screen bg-[var(--bg)] md:flex"
+      style={prefs.largeText ? { zoom: 1.15 } : undefined}
+    >
       <SafeAreaTopScrim backgroundColor="var(--surface)" />
       {/* Sidebar — desktop app shell */}
       <aside className="no-print sticky top-0 z-40 hidden h-screen w-[248px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] md:flex">
@@ -4501,7 +5645,7 @@ export function App() {
                 ? "Saved checks, statuses and exports"
                 : view === "settings"
                   ? "Factory layouts and container capacities"
-                  : "Dummy / booking figures vs the final packing list"}
+                  : "Booking (dummy) figures vs the final packing list"}
             </p>
           </div>
           <span
@@ -4515,21 +5659,32 @@ export function App() {
             />
             {buyer.trim() || "Payperwear"}
           </span>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="btn-primary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-bold disabled:opacity-60"
-          >
-            {saving ? "Saving…" : "Save check"}
-          </button>
-          <button
-            type="button"
-            onClick={() => void downloadPdf()}
-            className="btn-secondary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold"
-          >
-            Download report (PDF)
-          </button>
+          {view === "check" ? (
+            <>
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving}
+                className="btn-primary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-bold disabled:opacity-60"
+              >
+                {saving ? "Saving…" : "Save check"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadPdf()}
+                className="btn-secondary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold"
+              >
+                Download report (PDF)
+              </button>
+            </>
+          ) : (
+            <span
+              className="text-[13px] font-medium text-[var(--dim)]"
+              title="Save and PDF are available in the Checker"
+            >
+              Save + PDF live in the Checker
+            </span>
+          )}
         </div>
       </div>
       <main className="mx-auto w-full max-w-3xl flex-1 px-3 pb-28 sm:px-4 md:max-w-6xl md:px-6 md:pb-10">
@@ -4544,8 +5699,8 @@ export function App() {
               <h2 className="font-display text-2xl font-bold text-[var(--text)]">
                 Check a shipment
               </h2>
-              <p className="mt-1 max-w-2xl text-[15px] text-[var(--dim)]">
-                Type the dummy (booking) figures and the final packing list
+              <p className="mt-1 hidden max-w-2xl text-[15px] text-[var(--dim)] sm:block">
+                Type the booking (dummy) figures and the final packing list
                 figures — or upload the factory file. The check runs as you
                 type, and your typing is autosaved on this device.
               </p>
@@ -4560,7 +5715,7 @@ export function App() {
             </button>
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <div className="mt-4 grid grid-cols-5 gap-2 sm:gap-3">
             {(
               [
                 { label: "Total checks", value: dashStats.total, Icon: ClipboardList, ink: "var(--accent)", tint: "var(--accent-tint)" },
@@ -4572,19 +5727,19 @@ export function App() {
             ).map(({ label, value, Icon, ink, tint }) => (
               <div
                 key={label}
-                className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3.5 shadow-[var(--shadow)]"
+                className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-2 shadow-[var(--shadow)] sm:p-3.5"
               >
                 <span
                   aria-hidden="true"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg"
+                  className="hidden h-8 w-8 items-center justify-center rounded-lg sm:flex"
                   style={{ backgroundColor: tint, color: ink }}
                 >
                   <Icon size={17} />
                 </span>
-                <p className="num mt-2.5 text-[22px] font-bold leading-none text-[var(--text)]">
+                <p className="num text-lg font-bold leading-none text-[var(--text)] sm:mt-2.5 sm:text-[22px]">
                   {history.isPending ? "—" : value}
                 </p>
-                <p className="mt-1 text-[13px] font-medium text-[var(--dim)]">
+                <p className="mt-1 text-[11px] font-medium leading-tight text-[var(--dim)] sm:text-[13px]">
                   {label}
                 </p>
               </div>
@@ -4641,8 +5796,8 @@ export function App() {
               </div>
             ) : (
               <ul className="mt-1 divide-y divide-[var(--hairline)]">
-                {recentChecks.map((item) => (
-                  <li key={item.id}>
+                {recentChecks.map(({ item, count }, idx) => (
+                  <li key={item.id} className={idx > 0 ? "hidden md:block" : ""}>
                     <button
                       type="button"
                       onClick={() => loadMutation.mutate(item.id)}
@@ -4672,7 +5827,11 @@ export function App() {
                             year: "numeric",
                           })}
                           {" "}· {statusLabel(item.status)}
-                          {item.version > 1 ? ` · v${item.version}` : ""}
+                          {count > 1
+                            ? ` · ${count} saved versions`
+                            : item.version > 1
+                              ? ` · v${item.version}`
+                              : ""}
                         </span>
                       </span>
                       {verdictBadge(item)}
@@ -4716,6 +5875,9 @@ export function App() {
               const n = i + 1;
               const done = wizardDone[i] ?? false;
               const current = n === wizardStep;
+              // Fix 24: the green tick needs complete fields AND a
+              // visit; filled-but-unvisited shows a plain filled dot.
+              const ticked = done && visitedSteps.has(n);
               return (
                 <li key={s.en}>
                   <button
@@ -4730,11 +5892,11 @@ export function App() {
                       aria-hidden="true"
                       className="flex items-center justify-center rounded-full text-[11px] font-extrabold"
                       style={{
-                        width: current ? 26 : 14,
-                        height: current ? 26 : 14,
-                        backgroundColor: done
+                        width: current ? 26 : ticked ? 20 : 14,
+                        height: current ? 26 : ticked ? 20 : 14,
+                        backgroundColor: ticked
                           ? "var(--ok)"
-                          : current
+                          : current || done
                             ? "var(--accent)"
                             : "var(--surface)",
                         border: current || done
@@ -4743,7 +5905,7 @@ export function App() {
                         color: "#ffffff",
                       }}
                     >
-                      {current ? n : done ? "✓" : ""}
+                      {current ? n : ticked ? "✓" : ""}
                     </span>
                   </button>
                 </li>
@@ -4761,7 +5923,7 @@ export function App() {
             Order details
           </h2>
           <p className="text-sm text-[var(--dim)]">অর্ডারের তথ্য</p>
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <BiLabel htmlFor="po-number" en="PO number" bn="পিও নম্বর" />
               <input
@@ -4769,15 +5931,25 @@ export function App() {
                 id="po-number"
                 type="text"
                 value={poNumber}
-                onChange={(e) => setPoNumber(e.target.value)}
+                aria-invalid={poError != null}
+                onChange={(e) => {
+                  setPoNumber(e.target.value);
+                  if (poError) setPoError(null);
+                }}
                 placeholder="e.g. 2026-479"
                 className={textInputCls}
               />
+              {poError ? (
+                <p className="mt-1 text-xs font-semibold text-[var(--danger)]" role="alert">
+                  {poError}
+                </p>
+              ) : null}
             </div>
             <div>
               <BiLabel htmlFor="factory" en="Factory" bn="কারখানা" />
               <select
                 id="factory"
+                title={factory}
                 value={factoryIsListed && factory !== "Other" ? factory : "Other"}
                 onChange={(e) => {
                   const v = e.target.value;
@@ -4831,17 +6003,25 @@ export function App() {
               <input
                 {...FIELDS.saveCheck.orderQty}
                 id="order-qty"
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="1"
                 value={orderQty}
+                aria-invalid={figureInputError(orderQty) != null}
                 onChange={(e) => {
                   setOrderQty(e.target.value);
                   setOrderHighlight(null);
                 }}
+                onBlur={(e) => {
+                  const n = parseNum(e.target.value);
+                  if (n != null && n >= 0) {
+                    setOrderQty(fmtInputCommas(n, 0));
+                  }
+                }}
                 placeholder="—"
                 className={`${inputCls} ${
-                  orderQty.trim() === "" ? "border-[var(--danger)]" : ""
+                  orderQty.trim() === "" || figureInputError(orderQty) != null
+                    ? "border-[var(--danger)]"
+                    : ""
                 }`}
                 style={
                   orderHighlight
@@ -4852,7 +6032,11 @@ export function App() {
                     : undefined
                 }
               />
-              {orderHighlight ? (
+              {figureInputError(orderQty) != null ? (
+                <p className="mt-1 text-xs font-semibold text-[var(--danger)]" role="alert">
+                  {figureInputError(orderQty)}
+                </p>
+              ) : orderHighlight ? (
                 <p className="mt-1 text-xs font-bold text-[var(--accent)]">
                   From file: {orderHighlight.old === "" ? "blank" : fmtVal(parseNum(orderHighlight.old), 0)} → {fmtVal(parseNum(orderHighlight.next), 0)}
                 </p>
@@ -4863,29 +6047,58 @@ export function App() {
               ) : null}
             </div>
             <div>
-              <BiLabel htmlFor="style" en="Style (optional)" bn="স্টাইল" />
-              <input
-                {...FIELDS.saveCheck.style}
-                id="style"
-                type="text"
-                value={style}
-                onChange={(e) => setStyle(e.target.value)}
-                placeholder="Style name / number"
-                className={textInputCls}
-              />
-            </div>
-            <div>
               <BiLabel htmlFor="invoice-no" en="Invoice no. (optional)" bn="ইনভয়েস নম্বর" />
               <input
                 {...FIELDS.saveCheck.invoiceNo}
                 id="invoice-no"
                 type="text"
                 value={invoiceNo}
+                title={invoiceNo}
                 onChange={(e) => setInvoiceNo(e.target.value)}
                 placeholder="Invoice number"
                 className={textInputCls}
               />
             </div>
+            <div>
+              <BiLabel htmlFor="style" en="Style (optional)" bn="স্টাইল" />
+              <input
+                {...FIELDS.saveCheck.style}
+                id="style"
+                type="text"
+                value={style}
+                title={style}
+                onChange={(e) => setStyle(e.target.value)}
+                placeholder="Style name / number"
+                className={textInputCls}
+              />
+            </div>
+            <div>
+              <BiLabel htmlFor="shipment-mode" en="Shipment mode" bn="শিপমেন্টের ধরন" />
+              <select
+                id="shipment-mode"
+                value={shipmentMode}
+                onChange={(e) => setShipmentMode(e.target.value)}
+                className={textInputCls}
+              >
+                <option value="Sea">Sea</option>
+                <option value="Air">Air</option>
+                <option value="Sea-Air">Sea-Air</option>
+              </select>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMoreOptionsOpen((o) => !o)}
+            aria-expanded={moreOptionsOpen}
+            className="btn-secondary mt-3 min-h-[48px] w-full rounded-[10px] px-4 py-2 text-base font-semibold md:hidden"
+          >
+            {moreOptionsOpen
+              ? "Hide more options"
+              : "More options — container, cut-off, tolerance, inspection"}
+          </button>
+          <div
+            className={`${moreOptionsOpen ? "grid" : "hidden"} mt-3 grid-cols-1 gap-3 sm:grid-cols-2 md:grid`}
+          >
             <div>
               <BiLabel htmlFor="container" en="Container (optional)" bn="কনটেইনার" />
               <input
@@ -4893,6 +6106,7 @@ export function App() {
                 id="container"
                 type="text"
                 value={container}
+                title={container}
                 onChange={(e) => setContainer(e.target.value)}
                 placeholder="Container number"
                 className={textInputCls}
@@ -4934,19 +6148,6 @@ export function App() {
               </p>
             </div>
             <div>
-              <BiLabel htmlFor="shipment-mode" en="Shipment mode" bn="শিপমেন্টের ধরন" />
-              <select
-                id="shipment-mode"
-                value={shipmentMode}
-                onChange={(e) => setShipmentMode(e.target.value)}
-                className={textInputCls}
-              >
-                <option value="Sea">Sea</option>
-                <option value="Air">Air</option>
-                <option value="Sea-Air">Sea-Air</option>
-              </select>
-            </div>
-            <div>
               <BiLabel htmlFor="cut-off-date" en="Booking cut-off date" bn="বুকিং কাট-অফ তারিখ" />
               <input
                 {...FIELDS.saveCheck.cutOffDate}
@@ -4982,6 +6183,18 @@ export function App() {
                       : "⚠ "}
                   {cutOff.text}
                 </p>
+              ) : null}
+              {chaseActive ? (
+                <span
+                  className="ml-2 inline-block rounded-full px-2.5 py-1 text-sm font-bold"
+                  style={{
+                    color: "var(--warn-ink)",
+                    backgroundColor: "var(--warn-bg)",
+                    border: "1px solid var(--warn-border)",
+                  }}
+                >
+                  ⚠ Chase
+                </span>
               ) : null}
             </div>
             <div>
@@ -5038,7 +6251,7 @@ export function App() {
               </p>
             </div>
             <div>
-              <BiLabel htmlFor="air-qty" en="Air qty (pcs, optional)" bn="এয়ার পরিমাণ (পিস)" />
+              <BiLabel htmlFor="air-qty" en="Air qty included in this shipment (pcs)" bn="এয়ার পরিমাণ (পিস)" />
               <input
                 {...FIELDS.saveCheck.airQty}
                 id="air-qty"
@@ -5051,8 +6264,8 @@ export function App() {
                 className={inputCls}
               />
               <p className="mt-1 text-xs text-[var(--dim)]">
-                Filled from the file when it states an AIR QTY; counted in the
-                cumulative balance.
+                Counted in cumulative shipped; do not add if already inside
+                ship qty. Filled from the file when it states an AIR QTY.
               </p>
             </div>
             <div>
@@ -5125,7 +6338,7 @@ export function App() {
                 onChange={(e) => setPasteTarget(e.target.value as "dummy" | "final")}
                 className={textInputCls}
               >
-                <option value="dummy">Dummy / Booking figures</option>
+                <option value="dummy">Booking (dummy) figures</option>
                 <option value="final">Final packing list figures</option>
               </select>
             </div>
@@ -5165,7 +6378,7 @@ export function App() {
         {/* Figure sets */}
         <div className={`mt-4 ${stepCls(2)}`}>
           <FigureCard
-            title="Dummy / Booking figures"
+            title="Booking (dummy) figures"
             bn="ডামি / বুকিংয়ের সংখ্যা"
             subtitle="The figures the booking was made with."
             step={2}
@@ -5214,6 +6427,7 @@ export function App() {
         <section className={`no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(3)}`}>
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             Batch check
+            <span className="bn-label block text-sm font-normal text-[var(--muted)]">একসাথে একাধিক ফাইল যাচাই</span>
           </h2>
           <p className="mt-0.5 text-sm text-[var(--dim)]">
             Choose up to 5 final packing-list files. You will confirm each
@@ -5273,13 +6487,6 @@ export function App() {
           >
             Load sample data
           </button>
-          <button
-            type="button"
-            onClick={handleNew}
-            className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
-          >
-            New check (clear all)
-          </button>
         </div>
 
           </div>
@@ -5315,7 +6522,7 @@ export function App() {
           <div className="mt-3 flex flex-col gap-4">
           <div className="flex flex-col gap-4 md:contents">
           <div
-            className={`rounded-[var(--radius)] border p-5 shadow-[var(--shadow)] ${stepCls(5)} md:order-1`}
+            className={`rounded-[var(--radius)] border p-5 shadow-[var(--shadow)] ${stepCls(5)} md:sticky md:top-[84px] md:z-10 md:order-1`}
             style={{ borderColor: vs.border, backgroundColor: vs.bg }}
             role="status"
             aria-label={`Verdict: ${verdictHeading}`}
@@ -5362,11 +6569,6 @@ export function App() {
                 </p>
               </div>
             </div>
-            {effective.reasonLine ? (
-              <p className="mt-3 text-base font-bold text-[var(--text)]">
-                {effective.reasonLine}
-              </p>
-            ) : null}
             {effective.detailNotRunWarning ? (
               <p
                 className="mt-3 rounded-[10px] border px-3.5 py-3 text-base font-bold"
@@ -5380,34 +6582,40 @@ export function App() {
                 ⚠ {effective.detailNotRunWarning}
               </p>
             ) : null}
-            <ul className="mt-3 list-disc space-y-1 pl-5 text-base text-[var(--text)]">
-              {displayReasons.map((r) => (
+            {/* Fix 4: one short "because:" list — at most 5 distinct
+                reasons, each shown once on the whole page. */}
+            <p className="mt-3 text-sm font-bold uppercase tracking-wide text-[var(--dim)]">
+              because:
+            </p>
+            <ul className="mt-1 list-disc space-y-1 pl-5 text-base text-[var(--text)]">
+              {cardBullets.map((r) => (
                 <li key={r}>{r}</li>
               ))}
-              {analysis.excessNote ? <li>{analysis.excessNote}</li> : null}
             </ul>
-            {cutOff.state !== "none" ? (
-              <p className="mt-3 text-base font-bold text-[var(--text)]">
-                {cutOff.state === "passed" ? "✗ " : cutOff.state === "future" ? "✓ " : "⚠ "}
-                {cutOff.text}
-                {cutOffDate ? ` — booking cut-off ${cutOffDate}` : ""}
-              </p>
-            ) : null}
-            {detailWarnings.length > 0 ? (
-              <>
-                <p className="mt-3 text-base font-bold text-[var(--text)]">
-                  Detail check warnings
-                </p>
-                <ul className="mt-1 list-disc space-y-1 pl-5 text-base text-[var(--text)]">
-                  {detailWarnings.map((w) => (
-                    <li key={w}>{w}</li>
-                  ))}
-                </ul>
-              </>
+            {chaseActive ? (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span
+                  className="inline-block rounded-full px-2.5 py-1 text-sm font-bold"
+                  style={{
+                    color: "var(--warn-ink)",
+                    backgroundColor: "var(--warn-bg)",
+                    border: "1px solid var(--warn-border)",
+                  }}
+                >
+                  ⚠ Chase — cut-off {fmtDateDisplay(cutOffDate)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setChaseOpen(true)}
+                  className="btn-secondary min-h-[44px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+                >
+                  Chase draft
+                </button>
+              </div>
             ) : null}
           </div>
 
-          {fit.lines.length > 0 ? (
+          {fit.lines.length > 0 && shipmentMode !== "Air" ? (
             <section
               className={`rounded-[var(--radius)] border p-4 shadow-[var(--shadow)] ${stepCls(5)} md:order-6`}
               style={{
@@ -5439,6 +6647,49 @@ export function App() {
                   </li>
                 ))}
               </ul>
+            </section>
+          ) : null}
+
+          {/* Fix 2: air freight has its own section — volumetric weight
+              never appears under Per-style results, and the sea
+              container-fit block is hidden in Air mode. */}
+          {shipmentMode === "Air" || shipmentMode === "Sea-Air" || airTotal > 0 ? (
+            <section
+              className={`rounded-[var(--radius)] border p-4 shadow-[var(--shadow)] ${stepCls(5)} md:order-6`}
+              style={{
+                borderColor: airWarningText ? "var(--warn-border)" : "var(--border)",
+                backgroundColor: airWarningText ? "var(--warn-bg)" : "var(--surface)",
+              }}
+              aria-label="Air freight"
+            >
+              <h3 className="font-display text-lg font-bold text-[var(--text)]">
+                Air freight
+                <span className="bn-label block text-sm font-normal text-[var(--muted)]">
+                  এয়ার ফ্রেইট
+                </span>
+              </h3>
+              {volumetric != null ? (
+                <p className="num mt-1 text-base text-[var(--text)]">
+                  Volumetric weight: {fmtVal(volumetric.kg, 2)} kg (CBM ×{" "}
+                  {volumetricFactor} kg per CBM) · Gross weight{" "}
+                  {fmtVal(volumetric.gross, 2)} kg
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  Type the final CBM to compute the volumetric weight.
+                </p>
+              )}
+              {airTotal > 0 ? (
+                <p className="mt-1 text-sm text-[var(--text)]">
+                  Air qty included in this shipment: {fmtVal(airTotal, 0)} pcs
+                  — counted in the cumulative shipped qty.
+                </p>
+              ) : null}
+              {airWarningText ? (
+                <p className="mt-2 text-base font-semibold text-[var(--text)]" role="alert">
+                  ⚠ {airWarningText}
+                </p>
+              ) : null}
             </section>
           ) : null}
 
@@ -5535,29 +6786,70 @@ export function App() {
                     ⚠ {detailResult.multiSheetNote}
                   </p>
                 ) : null}
+                {/* Fix 20: grouped by check group — problem groups
+                    open, passing groups collapsed to one line each. */}
+                <div className="mt-2 space-y-2">
+                  {DETAIL_GROUPS.map((g) => ({
+                    title: g.title,
+                    lines: detailResult.lines.filter((l) =>
+                      g.labels.includes(l.label),
+                    ),
+                  }))
+                    .concat([
+                      {
+                        title: "Other checks",
+                        lines: detailResult.lines.filter(
+                          (l) =>
+                            !DETAIL_GROUPS.some((g) =>
+                              g.labels.includes(l.label),
+                            ),
+                        ),
+                      },
+                    ])
+                    .filter((g) => g.lines.length > 0)
+                    .map((g) => {
+                      const problems = g.lines.filter((l) => !l.ok).length;
+                      return (
+                        <details
+                          key={g.title}
+                          open={problems > 0}
+                          className="rounded-xl border border-[var(--border)] px-3 py-2"
+                        >
+                          <summary className="min-h-[44px] cursor-pointer py-2 text-base font-bold text-[var(--text)]">
+                            {g.title} —{" "}
+                            {problems > 0
+                              ? `${problems} problem${problems > 1 ? "s" : ""}`
+                              : "all pass ✓"}
+                          </summary>
+                          <ul className="space-y-2 pb-1 text-base text-[var(--text)]">
+                            {g.lines.map((l) => (
+                              <li key={l.label} className="flex items-start gap-2.5">
+                                <span
+                                  aria-hidden="true"
+                                  className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
+                                  style={{
+                                    backgroundColor: l.ok
+                                      ? "var(--ok-bg)"
+                                      : "var(--warn-bg)",
+                                    color: l.ok ? "var(--ok)" : "var(--warn-ink)",
+                                  }}
+                                >
+                                  {l.ok ? "✓" : "⚠"}
+                                </span>
+                                <span>
+                                  <span className="font-bold">
+                                    {l.ok ? "✓ Pass" : "⚠ Problem"} — {l.label}:
+                                  </span>{" "}
+                                  {l.text}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      );
+                    })}
+                </div>
                 <ul className="mt-2 space-y-2 text-base text-[var(--text)]">
-                  {detailResult.lines.map((l) => (
-                    <li key={l.label} className="flex items-start gap-2.5">
-                      <span
-                        aria-hidden="true"
-                        className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
-                        style={{
-                          backgroundColor: l.ok
-                            ? "var(--ok-bg)"
-                            : "var(--warn-bg)",
-                          color: l.ok ? "var(--ok)" : "var(--warn-ink)",
-                        }}
-                      >
-                        {l.ok ? "✓" : "⚠"}
-                      </span>
-                      <span>
-                        <span className="font-bold">
-                          {l.ok ? "✓ Pass" : "⚠ Problem"} — {l.label}:
-                        </span>{" "}
-                        {l.text}
-                      </span>
-                    </li>
-                  ))}
                   {detailResult.docErrors.map((e) => (
                     <li key={e} className="flex items-start gap-2.5">
                       <span
@@ -5617,7 +6909,7 @@ export function App() {
 
           {/* Version 4: per-style results (multi-style checks, partial
               shipments, per-style booking differences, version compare) */}
-          {styleCalcs.length > 0 || versionCompare.length > 0 || airWarningText ? (
+          {styleCalcs.length > 0 || versionCompare.length > 0 ? (
             <section className={`rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(5)} md:order-2`}>
               <h2 className="font-display text-lg font-bold text-[var(--text)]">
                 Per-style results
@@ -5678,20 +6970,6 @@ export function App() {
                   </pre>
                 </div>
               ) : null}
-              {airWarningText ? (
-                <p
-                  className="mt-3 rounded-xl border px-3 py-2 text-base font-semibold text-[var(--text)]"
-                  style={{ borderColor: "var(--warn-border)", backgroundColor: "var(--warn-bg)" }}
-                  role="alert"
-                >
-                  ⚠ {airWarningText}
-                </p>
-              ) : null}
-              {volumetric != null && airTotal > 0 ? (
-                <p className="mt-2 text-sm text-[var(--dim)]">
-                  Air volumetric weight: {fmtVal(volumetric.kg, 2)} kg (CBM × {volumetricFactor} kg).
-                </p>
-              ) : null}
               {versionCompare.length > 0 ? (
                 <div className="mt-3">
                   <p className="text-base font-extrabold text-[var(--text)]">
@@ -5712,7 +6990,7 @@ export function App() {
             <h2 className="font-display px-4 pt-4 text-lg font-bold text-[var(--text)]">
               Comparison
             </h2>
-            {/* Phone: stacked rows (label, Dummy → Final, difference chip) */}
+            {/* Phone: stacked rows (label, Booking → Final, difference chip) */}
             <div className="md:hidden">
               {analysis.rows.map((row) => (
                 <div
@@ -5729,7 +7007,7 @@ export function App() {
                     ) : null}
                   </p>
                   <p className="num mt-0.5 text-base text-[var(--dim)]">
-                    Dummy {fmtVal(row.dummy, row.def.decimals)} →{" "}
+                    Booking {fmtVal(row.dummy, row.def.decimals)} →{" "}
                     <span className="font-bold text-[var(--text)]">
                       Final {fmtVal(row.final, row.def.decimals)}
                     </span>
@@ -5797,7 +7075,7 @@ export function App() {
               <thead>
                 <tr className="border-y border-[var(--hairline)] text-xs uppercase tracking-wide text-[var(--muted)]">
                   <th scope="col" className="px-4 py-2.5 font-semibold">Figure</th>
-                  <th scope="col" className="px-2 py-2.5 text-right font-semibold">Dummy</th>
+                  <th scope="col" className="px-2 py-2.5 text-right font-semibold">Booking</th>
                   <th scope="col" className="px-2 py-2.5 text-right font-semibold">Final</th>
                   <th scope="col" className="px-4 py-2.5 text-right font-semibold">Difference</th>
                 </tr>
@@ -5913,7 +7191,7 @@ export function App() {
             </table>
             </div>
             <p className="px-4 py-3 text-sm text-[var(--dim)]">
-              Difference = Final − Dummy.{" "}
+              Difference = Final − Booking.{" "}
               <span className="font-semibold text-[var(--text)]">{excessLine}</span>{" "}
               (order qty {fmtVal(analysis.orderQtyNum, 0)} pcs).
             </p>
@@ -5946,9 +7224,9 @@ export function App() {
                     </span>
                   </p>
                   <p className="num mt-0.5 text-base text-[var(--dim)]">
-                    {s.dummy == null ? "—" : s.dummy.toFixed(3)} →{" "}
+                    {s.dummy == null ? "—" : s.dummy.toFixed(sanityDecimals(s.key))} →{" "}
                     <span className="font-bold text-[var(--text)]">
-                      {s.final == null ? "—" : s.final.toFixed(3)}
+                      {s.final == null ? "—" : s.final.toFixed(sanityDecimals(s.key))}
                     </span>
                     {s.changePct != null ? (
                       <span className="font-bold text-[var(--text)]">
@@ -5973,7 +7251,7 @@ export function App() {
               <thead>
                 <tr className="border-y border-[var(--hairline)] text-xs uppercase tracking-wide text-[var(--muted)]">
                   <th scope="col" className="px-4 py-2.5 font-semibold">Check</th>
-                  <th scope="col" className="px-2 py-2.5 text-right font-semibold">Dummy</th>
+                  <th scope="col" className="px-2 py-2.5 text-right font-semibold">Booking</th>
                   <th scope="col" className="px-2 py-2.5 text-right font-semibold">Final</th>
                   <th scope="col" className="px-4 py-2.5 text-right font-semibold">Change</th>
                 </tr>
@@ -5994,10 +7272,10 @@ export function App() {
                       </span>
                     </th>
                     <td className="num px-2 py-3 text-right text-base text-[var(--text)]">
-                      {s.dummy == null ? "—" : s.dummy.toFixed(3)}
+                      {s.dummy == null ? "—" : s.dummy.toFixed(sanityDecimals(s.key))}
                     </td>
                     <td className="num px-2 py-3 text-right text-base text-[var(--text)]">
-                      {s.final == null ? "—" : s.final.toFixed(3)}
+                      {s.final == null ? "—" : s.final.toFixed(sanityDecimals(s.key))}
                     </td>
                     <td className="num px-4 py-3 text-right text-base font-bold text-[var(--text)]">
                       {s.changePct == null ? "—" : fmtPct(s.changePct)}
@@ -6017,8 +7295,10 @@ export function App() {
             </div>
           </section>
 
-          {/* Warnings */}
-          {analysis.issues.length > 0 || detailWarnings.length > 0 ? (
+          {/* Warnings — Fix 4: the ONE warnings box. Every active
+              warning appears here once, in priority order; the
+              "✓ No warnings" line may appear only on a green OK. */}
+          {allWarnings.length > 0 ? (
             <section
               className={`rounded-[var(--radius)] border p-4 shadow-[var(--shadow)] ${stepCls(5)} md:order-5`}
               style={{
@@ -6029,17 +7309,17 @@ export function App() {
             >
               <h2 className="font-display text-lg font-bold" style={{ color: "var(--warn-ink)" }}>
                 ⚠ Warnings
+                <span className="bn-label block text-sm font-normal text-[var(--muted)]">
+                  সতর্কতা
+                </span>
               </h2>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-base text-[var(--text)]">
-                {analysis.issues.map((issue) => (
-                  <li key={issue.text}>{issue.text}</li>
-                ))}
-                {detailWarnings.map((w) => (
+                {allWarnings.map((w) => (
                   <li key={w}>{w}</li>
                 ))}
               </ul>
             </section>
-          ) : (
+          ) : effective.verdict === "ok" ? (
             <section
               className={`rounded-[var(--radius)] border p-4 ${stepCls(5)} md:order-5`}
               style={{ borderColor: "var(--ok-border)", backgroundColor: "var(--ok-bg)" }}
@@ -6048,7 +7328,7 @@ export function App() {
                 ✓ No warnings. All figures match and nothing is missing.
               </p>
             </section>
-          )}
+          ) : null}
           </div>
           </div>
 
@@ -6064,10 +7344,10 @@ export function App() {
               type="button"
               onClick={handleSave}
               disabled={saving}
-              className="btn-primary min-h-[52px] w-full rounded-[10px] px-5 py-3 text-lg font-bold disabled:opacity-60 sm:w-auto sm:flex-1"
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-5 py-3 text-lg font-bold disabled:opacity-60 sm:w-auto sm:flex-1"
             >
               {saving ? "Saving…" : "Save this check"}
-              <span className="block text-xs font-semibold">এই চেকটি সেভ করুন</span>
+              <span className="bn-label block text-xs font-semibold">এই চেকটি সেভ করুন</span>
             </button>
             <button
               type="button"
@@ -6093,24 +7373,59 @@ export function App() {
             <button
               type="button"
               onClick={() => void copyText(whatsappText, "whatsapp")}
-              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
+              disabled={figuresInvalid}
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold disabled:opacity-60 sm:w-auto"
             >
               {copied === "whatsapp" ? "Copied" : "Copy WhatsApp summary"}
             </button>
           </div>
-          {saveMsg ? (
-            <p className="mt-2 text-base font-semibold" style={{ color: "var(--ok)" }}>
-              {saveMsg}
+          {/* Fix 13: the WhatsApp summary is previewed on screen
+              (read-only) before it is copied. */}
+          <div className="no-print mt-3">
+            <label
+              htmlFor="whatsapp-preview"
+              className="text-sm font-semibold text-[var(--text)]"
+            >
+              WhatsApp summary preview
+            </label>
+            <textarea
+              id="whatsapp-preview"
+              readOnly
+              rows={Math.min(10, whatsappText.split("\n").length + 1)}
+              value={whatsappText}
+              className="mt-1.5 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--surface-alt)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
+            />
+          </div>
+          {figuresInvalid ? (
+            <p
+              className="no-print mt-3 rounded-[10px] border px-3.5 py-3 text-base font-bold"
+              style={{
+                borderColor: "var(--danger-border)",
+                backgroundColor: "var(--danger-bg)",
+                color: "var(--danger)",
+              }}
+              role="alert"
+            >
+              A figure above is invalid (negative or not a number). Fix it
+              before copying a draft — drafts are blocked while figures are
+              invalid.
             </p>
           ) : null}
-          {saveError ? (
-            <p className="mt-2 text-base font-semibold" style={{ color: "var(--danger)" }}>
-              {saveError}
-            </p>
-          ) : null}
+          <div aria-live="polite">
+            {saveMsg ? (
+              <p className="mt-2 text-base font-semibold" style={{ color: "var(--ok)" }}>
+                {saveMsg}
+              </p>
+            ) : null}
+            {saveError ? (
+              <p className="mt-2 text-base font-semibold" style={{ color: "var(--danger)" }} role="alert">
+                {saveError}
+              </p>
+            ) : null}
+          </div>
           {loadedId != null ? (
             <p className="mt-1 text-sm text-[var(--dim)]">
-              This check is saved in history (#{loadedId}).
+              This check is saved in My checks.
             </p>
           ) : null}
           </div>
@@ -6150,11 +7465,12 @@ export function App() {
             rows={14}
             className="mt-2 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
           />
-          <div className="mt-2 flex flex-wrap gap-3">
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:gap-3">
             <button
               type="button"
               onClick={() => void copyText(emailA, "emailA")}
-              className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-5 py-3 text-lg font-bold"
+              disabled={figuresInvalid}
+              className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-5 py-3 text-lg font-bold disabled:opacity-60"
             >
               {copied === "emailA" ? "Copied" : "Copy Draft A"}
             </button>
@@ -6188,11 +7504,12 @@ export function App() {
             rows={14}
             className="mt-2 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
           />
-          <div className="mt-2 flex flex-wrap gap-3">
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:gap-3">
             <button
               type="button"
               onClick={() => void copyText(emailB, "emailB")}
-              className="btn-primary min-h-[52px] flex-1 rounded-[10px] px-5 py-3 text-lg font-bold"
+              disabled={figuresInvalid}
+              className="btn-secondary min-h-[52px] flex-1 rounded-[10px] px-5 py-3 text-lg font-bold disabled:opacity-60"
             >
               {copied === "emailB" ? "Copied" : "Copy Draft B"}
             </button>
@@ -6295,6 +7612,48 @@ export function App() {
               </select>
             </div>
             <div className="w-full sm:w-auto">
+              <label htmlFor="history-status-filter" className="sr-only">
+                Filter history by status
+              </label>
+              <select
+                id="history-status-filter"
+                value={historyStatus}
+                onChange={(e) => setHistoryStatus(e.target.value)}
+                className={textInputCls}
+              >
+                <option value="all">All statuses</option>
+                {STATUS_OPTIONS.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="w-full sm:w-auto">
+              <label htmlFor="history-from" className="text-xs font-semibold text-[var(--dim)]">
+                From date
+              </label>
+              <input
+                id="history-from"
+                type="date"
+                value={historyFrom}
+                onChange={(e) => setHistoryFrom(e.target.value)}
+                className={textInputCls}
+              />
+            </div>
+            <div className="w-full sm:w-auto">
+              <label htmlFor="history-to" className="text-xs font-semibold text-[var(--dim)]">
+                To date
+              </label>
+              <input
+                id="history-to"
+                type="date"
+                value={historyTo}
+                onChange={(e) => setHistoryTo(e.target.value)}
+                className={textInputCls}
+              />
+            </div>
+            <div className="w-full sm:w-auto">
               <label htmlFor="history-group-filter" className="sr-only">
                 Filter history by container group
               </label>
@@ -6318,14 +7677,14 @@ export function App() {
               onClick={() => void exportHistoryExcel()}
               className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
             >
-              Export to Excel
+              Export shown checks ({filteredHistory.length})
             </button>
             <button
               type="button"
               onClick={() => void exportWeeklySummary()}
               className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
             >
-              Weekly summary (Excel)
+              Weekly summary (last 7 days, all)
             </button>
             <button
               type="button"
@@ -6356,9 +7715,33 @@ export function App() {
           <p className="mt-2 text-sm text-[var(--dim)]">
             Last backup:{" "}
             {v4Settings.data?.lastBackup
-              ? new Date(v4Settings.data.lastBackup).toLocaleString("en-GB")
-              : "never"}
+              ? fmtDateTimeDisplay(v4Settings.data.lastBackup)
+              : "never"}{" "}
+            · Storage used: approx{" "}
+            {(
+              JSON.stringify(history.data?.checks ?? []).length / 1024
+            ).toFixed(1)}{" "}
+            KB (saved checks)
           </p>
+          {prefs.backupReminderDays > 0 &&
+          (!v4Settings.data?.lastBackup ||
+            Date.now() - new Date(v4Settings.data.lastBackup).getTime() >
+              prefs.backupReminderDays * 24 * 60 * 60 * 1000) ? (
+            <p
+              className="mt-2 rounded-[10px] border px-3.5 py-2.5 text-sm font-bold"
+              style={{
+                borderColor: "var(--warn-border)",
+                backgroundColor: "var(--warn-bg)",
+                color: "var(--warn-ink)",
+              }}
+              role="status"
+            >
+              ⚠ Backup reminder: your last backup is more than{" "}
+              {prefs.backupReminderDays} day
+              {prefs.backupReminderDays === 1 ? "" : "s"} old. Tap “Export
+              backup” above to download a fresh one.
+            </p>
+          ) : null}
           {backupMsg ? (
             <p className="mt-1 text-sm font-semibold text-[var(--text)]">{backupMsg}</p>
           ) : null}
@@ -6370,8 +7753,14 @@ export function App() {
               <p className="text-base font-extrabold text-[var(--text)]">
                 Group “{historyGroup}” — {groupTotals.count} check(s)
               </p>
+              {groupTotals.filteredCount !== groupTotals.count ? (
+                <p className="mt-0.5 text-sm font-semibold text-[var(--warn-ink)]">
+                  Showing {groupTotals.filteredCount} of {groupTotals.count}{" "}
+                  checks in group (filtered)
+                </p>
+              ) : null}
               <p className="num mt-0.5 text-sm text-[var(--text)]">
-                Totals: {fmtVal(groupTotals.pcs, 0)} pcs · {fmtVal(groupTotals.cartons, 0)} cartons ·
+                Group total (whole group): {fmtVal(groupTotals.pcs, 0)} pcs · {fmtVal(groupTotals.cartons, 0)} cartons ·
                 CBM {fmtVal(groupTotals.cbm, 2)} · Net {fmtVal(groupTotals.net, 2)} kg ·
                 Gross {fmtVal(groupTotals.gross, 2)} kg
               </p>
@@ -6409,7 +7798,7 @@ export function App() {
                   />
                 </div>
               </div>
-              {groupFit && groupFit.lines.length > 0 ? (
+              {groupTotals.count > 0 && groupFit && groupFit.lines.length > 0 ? (
                 <ul className="mt-2 space-y-1 text-sm text-[var(--text)]">
                   {groupFit.lines.map((l) => (
                     <li key={l}>Container fit (group total): {l}</li>
@@ -6440,14 +7829,6 @@ export function App() {
                 Saved checks will appear here. Finish a check and tap “Save
                 this check” to keep it.
               </p>
-              <button
-                type="button"
-                onClick={handleNew}
-                className="btn-teal mt-1 flex min-h-[44px] items-center gap-2 rounded-[10px] px-4 py-2 text-sm font-bold"
-              >
-                <Plus size={17} aria-hidden="true" />
-                New check
-              </button>
             </div>
           ) : filteredHistory.length === 0 ? (
             <div className="mt-3 flex flex-col items-start gap-2 py-2">
@@ -6471,6 +7852,9 @@ export function App() {
                   setHistorySearch("");
                   setHistoryVerdict("all");
                   setHistoryGroup("all");
+                  setHistoryStatus("all");
+                  setHistoryFrom("");
+                  setHistoryTo("");
                 }}
                 className="btn-secondary mt-1 min-h-[44px] rounded-[10px] px-4 py-2 text-sm font-semibold"
               >
@@ -6516,11 +7900,11 @@ export function App() {
                         })}
                         {item.version > 1 ? ` · v${item.version}` : ""}
                         {item.cutOffDate
-                          ? ` · Cut-off ${item.cutOffDate} (${cutOffInfo(item.cutOffDate).text})`
+                          ? ` · Cut-off ${fmtDateDisplay(item.cutOffDate)} (${cutOffInfo(item.cutOffDate).text})`
                           : ""}
                         {item.containerGroup ? ` · Group: ${item.containerGroup}` : ""}
                         {item.inspectionResult && item.inspectionResult !== "not_yet"
-                          ? ` · Inspection: ${INSPECTION_OPTIONS.find((o) => o.value === item.inspectionResult)?.label ?? item.inspectionResult}${item.inspectionDate ? ` (${item.inspectionDate})` : ""}`
+                          ? ` · Inspection: ${INSPECTION_OPTIONS.find((o) => o.value === item.inspectionResult)?.label ?? item.inspectionResult}${item.inspectionDate ? ` (${fmtDateDisplay(item.inspectionDate)})` : ""}`
                           : ""}
                       </span>
                       {item.status === "handed_over" &&
@@ -6532,12 +7916,20 @@ export function App() {
                           ⚠ Handed over but the inspection result is not Pass.
                         </span>
                       ) : null}
+                      {(() => {
+                        const ov = statusOverrides.find(
+                          (o) => o.checkId === item.id,
+                        );
+                        return ov ? (
+                          <span className="block text-sm font-semibold text-[var(--dim)]">
+                            Handed over by override (inspection: {ov.result})
+                            on {fmtDateDisplay(ov.at)}.
+                          </span>
+                        ) : null;
+                      })()}
                     </button>
                     {verdictBadge(item)}
-                    {item.status === "sent_factory" &&
-                    workingDaysBetween(
-                      item.statusChangedAt ?? item.createdAt,
-                    ) > 2 ? (
+                    {itemNeedsChase(item) ? (
                       <span
                         className="rounded-full px-2.5 py-1 text-xs font-bold"
                         style={{
@@ -6561,10 +7953,10 @@ export function App() {
                       id={`status-${item.id}`}
                       value={item.status}
                       onChange={(e) =>
-                        statusMutation.mutate({
-                          id: item.id,
-                          status: e.target.value as CheckStatus,
-                        })
+                        handleStatusChange(
+                          item,
+                          e.target.value as CheckStatus,
+                        )
                       }
                       className="min-h-[48px] w-full flex-1 rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-2 py-1 text-base font-semibold text-[var(--text)] sm:min-h-11 sm:text-sm"
                     >
@@ -6574,10 +7966,7 @@ export function App() {
                         </option>
                       ))}
                     </select>
-                    {item.status === "sent_factory" &&
-                    workingDaysBetween(
-                      item.statusChangedAt ?? item.createdAt,
-                    ) > 2 ? (
+                    {itemNeedsChase(item) ? (
                       <button
                         type="button"
                         onClick={() => setChaseItem(item)}
@@ -6590,7 +7979,7 @@ export function App() {
                     ) : null}
                     <button
                       type="button"
-                      onClick={() => deleteMutation.mutate(item.id)}
+                      onClick={() => handleDeleteCheck(item)}
                       aria-label={`Delete check for PO ${item.poNumber}`}
                       className="min-h-11 rounded-lg px-2 py-1 text-sm font-semibold text-[var(--danger)]"
                     >
@@ -6620,7 +8009,447 @@ export function App() {
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             Settings
           </h2>
-          <p className="text-sm text-[var(--dim)]">সেটিংস</p>
+          <p className="bn-label text-sm text-[var(--dim)]">সেটিংস</p>
+
+          {/* Fix 31a: report letterhead. The Name field is the same
+              value as the Step 6 signature; Designation and Company
+              print under it in the drafts and in the PDF header. */}
+          <h3 className="mt-4 text-base font-bold text-[var(--text)]">
+            Your details (report letterhead)
+            <span className="bn-label block text-sm font-normal text-[var(--muted)]">আপনার তথ্য</span>
+          </h3>
+          <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label htmlFor="set-name" className="text-xs font-semibold text-[var(--dim)]">
+                Your name (signature)
+              </label>
+              <input
+                id="set-name"
+                type="text"
+                {...FIELDS.saveSignature.signature}
+                value={signature}
+                onChange={(e) => setSignature(e.target.value)}
+                placeholder="Your name"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label htmlFor="set-designation" className="text-xs font-semibold text-[var(--dim)]">
+                Designation
+              </label>
+              <input
+                id="set-designation"
+                type="text"
+                value={desigDraft}
+                onChange={(e) => setDesigDraft(e.target.value)}
+                placeholder="e.g. QA Officer"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label htmlFor="set-company" className="text-xs font-semibold text-[var(--dim)]">
+                Company
+              </label>
+              <input
+                id="set-company"
+                type="text"
+                value={companyDraft}
+                onChange={(e) => setCompanyDraft(e.target.value)}
+                placeholder="Company name"
+                className={inputCls}
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              signatureMutation.mutate(signature);
+              savePrefs(
+                { designation: desigDraft, company: companyDraft },
+                "Letterhead saved — the name, designation and company now appear in the drafts and the PDF header.",
+              );
+            }}
+            className="btn-secondary mt-2 min-h-[48px] rounded-[10px] px-4 py-2 text-base font-semibold"
+          >
+            Save your details
+          </button>
+
+          {/* Fix 31b: defaults applied to every New check. */}
+          <h3 className="mt-5 text-base font-bold text-[var(--text)]">
+            Defaults for new checks
+            <span className="bn-label block text-sm font-normal text-[var(--muted)]">নতুন চেকের ডিফল্ট</span>
+          </h3>
+          <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label htmlFor="set-def-buyer" className="text-xs font-semibold text-[var(--dim)]">
+                Default buyer
+              </label>
+              <input
+                id="set-def-buyer"
+                type="text"
+                value={defBuyerDraft}
+                onChange={(e) => setDefBuyerDraft(e.target.value)}
+                placeholder="Payperwear"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label htmlFor="set-def-mode" className="text-xs font-semibold text-[var(--dim)]">
+                Default shipment mode
+              </label>
+              <select
+                id="set-def-mode"
+                value={defModeDraft}
+                onChange={(e) => setDefModeDraft(e.target.value)}
+                className={inputCls}
+              >
+                <option value="">Sea (app default)</option>
+                <option value="Sea">Sea</option>
+                <option value="Air">Air</option>
+                <option value="Sea-Air">Sea-Air</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="set-def-ctype" className="text-xs font-semibold text-[var(--dim)]">
+                Default container type
+              </label>
+              <select
+                id="set-def-ctype"
+                value={defCTypeDraft}
+                onChange={(e) => setDefCTypeDraft(e.target.value)}
+                className={inputCls}
+              >
+                <option value="">Not set</option>
+                {CONTAINER_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="set-def-ccount" className="text-xs font-semibold text-[var(--dim)]">
+                Default number of containers
+              </label>
+              <input
+                id="set-def-ccount"
+                type="text"
+                inputMode="decimal"
+                value={defCCountDraft}
+                onChange={(e) => setDefCCountDraft(e.target.value)}
+                placeholder="e.g. 1"
+                className={inputCls}
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              savePrefs(
+                {
+                  defaultBuyer: defBuyerDraft,
+                  defaultMode: defModeDraft,
+                  defaultContainerType: defCTypeDraft,
+                  defaultContainerCount: defCCountDraft,
+                },
+                "Defaults saved — every New check opens with them.",
+              )
+            }
+            className="btn-secondary mt-2 min-h-[48px] rounded-[10px] px-4 py-2 text-base font-semibold"
+          >
+            Save defaults
+          </button>
+
+          {/* Fix 31c/d/f: chase timing, sanity sensitivity, backup care. */}
+          <h3 className="mt-5 text-base font-bold text-[var(--text)]">
+            Checking &amp; reminders
+            <span className="bn-label block text-sm font-normal text-[var(--muted)]">যাচাই ও অনুস্মারক</span>
+          </h3>
+          <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label htmlFor="set-chase-days" className="text-xs font-semibold text-[var(--dim)]">
+                Warn before cut-off (days)
+              </label>
+              <input
+                id="set-chase-days"
+                type="text"
+                inputMode="decimal"
+                value={chaseDaysDraft}
+                onChange={(e) => setChaseDaysDraft(e.target.value)}
+                className={inputCls}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                The Chase badge and chase draft appear when the booking
+                cut-off is this many days away (or passed). Default 2.
+              </p>
+            </div>
+            <div>
+              <label htmlFor="set-sanity" className="text-xs font-semibold text-[var(--dim)]">
+                Typing-mistake warning threshold %
+              </label>
+              <input
+                id="set-sanity"
+                type="text"
+                inputMode="decimal"
+                value={sanityDraft}
+                onChange={(e) => setSanityDraft(e.target.value)}
+                className={inputCls}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                A sanity ratio (kg per piece, kg per carton…) changing by
+                at least this % warns as a possible typing mistake.
+                Default 5, range 1–50.
+              </p>
+            </div>
+            <div>
+              <label htmlFor="set-backup-days" className="text-xs font-semibold text-[var(--dim)]">
+                Remind me to export backup every (days)
+              </label>
+              <input
+                id="set-backup-days"
+                type="text"
+                inputMode="decimal"
+                value={backupDaysDraft}
+                onChange={(e) => setBackupDaysDraft(e.target.value)}
+                className={inputCls}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                My checks shows a reminder banner when the last backup is
+                older than this. 0 = off. Default 7.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const chase = parseNum(chaseDaysDraft);
+              const sanity = parseNum(sanityDraft);
+              const backup = parseNum(backupDaysDraft);
+              savePrefs(
+                {
+                  chaseDays: chase != null ? Math.max(0, Math.min(30, chase)) : prefs.chaseDays,
+                  sanityThresholdPct: sanity != null ? Math.max(1, Math.min(50, sanity)) : prefs.sanityThresholdPct,
+                  backupReminderDays: backup != null ? Math.max(0, Math.min(365, backup)) : prefs.backupReminderDays,
+                },
+                "Checking settings saved.",
+              );
+            }}
+            className="btn-secondary mt-2 min-h-[48px] rounded-[10px] px-4 py-2 text-base font-semibold"
+          >
+            Save checking settings
+          </button>
+
+          {/* Fix 11: buyer tolerances editor. */}
+          <h3 className="mt-5 text-base font-bold text-[var(--text)]">
+            Buyer tolerances
+            <span className="bn-label block text-sm font-normal text-[var(--muted)]">ক্রেতার সহনসীমা</span>
+          </h3>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            The order-excess tolerance % saved per buyer. Picking a buyer
+            in a check restores its %.
+          </p>
+          <div className="mt-2 space-y-2">
+            {tolRows.map((row, i) => (
+              <div key={row.buyer} className="flex flex-wrap items-end gap-2">
+                <span className="min-w-32 flex-1 text-base font-semibold text-[var(--text)]">
+                  {row.buyer}
+                </span>
+                <label className="sr-only" htmlFor={`tol-${i}`}>
+                  Tolerance % for {row.buyer}
+                </label>
+                <span className="block w-28 shrink-0">
+                  <input
+                    id={`tol-${i}`}
+                    type="text"
+                    inputMode="decimal"
+                    value={row.pct}
+                    onChange={(e) =>
+                      setTolRows((rs) =>
+                        rs.map((r, j) => (j === i ? { ...r, pct: e.target.value } : r)),
+                      )
+                    }
+                    className={inputCls}
+                  />
+                </span>
+                <span className="pb-3 text-sm text-[var(--dim)]">%</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const n = parseNum(row.pct);
+                    if (n != null && n >= 0) {
+                      buyerToleranceMutation.mutate({
+                        buyer: row.buyer,
+                        tolerancePct: n,
+                      });
+                      setSettingsMsg(`Tolerance for ${row.buyer} saved: ${n}%.`);
+                    }
+                  }}
+                  className="btn-secondary min-h-[48px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+                >
+                  Save
+                </button>
+              </div>
+            ))}
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-32 flex-1">
+                <label htmlFor="tol-new-buyer" className="text-xs font-semibold text-[var(--dim)]">
+                  Add a buyer
+                </label>
+                <input
+                  id="tol-new-buyer"
+                  type="text"
+                  value={newBuyerName}
+                  onChange={(e) => setNewBuyerName(e.target.value)}
+                  placeholder="Buyer name"
+                  className={inputCls}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const name = newBuyerName.trim();
+                  if (name && !tolRows.some((r) => r.buyer === name)) {
+                    setTolRows((rs) => [...rs, { buyer: name, pct: "0" }]);
+                    setNewBuyerName("");
+                  }
+                }}
+                className="btn-secondary min-h-[48px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+              >
+                Add buyer
+              </button>
+            </div>
+          </div>
+
+          {/* Fix 31j: default Cc hints per buyer / factory. */}
+          <h3 className="mt-5 text-base font-bold text-[var(--text)]">
+            Default Cc hints
+            <span className="bn-label block text-sm font-normal text-[var(--muted)]">সিসি পরামর্শ</span>
+          </h3>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            A copy-only “Cc:” line shown at the top of Draft A and Draft B
+            when the buyer (or factory) matches, e.g. “Prince (Payperwear)”.
+          </p>
+          <div className="mt-2 space-y-2">
+            {ccRows.map((row, i) => (
+              <div key={i} className="flex flex-wrap items-end gap-2">
+                <div className="min-w-32 flex-1">
+                  <label className="sr-only" htmlFor={`cc-name-${i}`}>
+                    Buyer or factory name
+                  </label>
+                  <input
+                    id={`cc-name-${i}`}
+                    type="text"
+                    value={row.name}
+                    onChange={(e) =>
+                      setCcRows((rs) =>
+                        rs.map((r, j) => (j === i ? { ...r, name: e.target.value } : r)),
+                      )
+                    }
+                    placeholder="Buyer or factory"
+                    className={inputCls}
+                  />
+                </div>
+                <div className="min-w-40 flex-[2]">
+                  <label className="sr-only" htmlFor={`cc-hint-${i}`}>
+                    Cc hint text
+                  </label>
+                  <input
+                    id={`cc-hint-${i}`}
+                    type="text"
+                    value={row.hint}
+                    onChange={(e) =>
+                      setCcRows((rs) =>
+                        rs.map((r, j) => (j === i ? { ...r, hint: e.target.value } : r)),
+                      )
+                    }
+                    placeholder="Cc text, e.g. Prince (Payperwear)"
+                    className={inputCls}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCcRows((rs) => rs.filter((_, j) => j !== i))
+                  }
+                  aria-label={`Remove Cc hint for ${row.name || "this row"}`}
+                  className="min-h-[48px] rounded-lg px-3 py-2 text-sm font-semibold text-[var(--danger)]"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setCcRows((rs) => [...rs, { name: "", hint: "" }])}
+                className="btn-secondary min-h-[48px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+              >
+                Add a Cc hint
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  savePrefs(
+                    {
+                      ccHints: Object.fromEntries(
+                        ccRows
+                          .filter((r) => r.name.trim() !== "")
+                          .map((r) => [r.name.trim(), r.hint]),
+                      ),
+                    },
+                    "Cc hints saved.",
+                  )
+                }
+                className="btn-secondary min-h-[48px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+              >
+                Save Cc hints
+              </button>
+            </div>
+          </div>
+
+          {/* Fix 31g/h/i: display + PDF options (saved immediately). */}
+          <h3 className="mt-5 text-base font-bold text-[var(--text)]">
+            Display &amp; PDF
+            <span className="bn-label block text-sm font-normal text-[var(--muted)]">প্রদর্শন ও পিডিএফ</span>
+          </h3>
+          <div className="mt-2 space-y-2">
+            <label className="flex min-h-[48px] items-center gap-3 text-base font-semibold text-[var(--text)]">
+              <input
+                type="checkbox"
+                checked={prefs.largeText}
+                onChange={(e) => savePrefs({ largeText: e.target.checked })}
+                className="h-5 w-5"
+              />
+              Large text (about 15% bigger, everywhere)
+            </label>
+            <label className="flex min-h-[48px] items-center gap-3 text-base font-semibold text-[var(--text)]">
+              <input
+                type="checkbox"
+                checked={prefs.banglaLabels}
+                onChange={(e) => savePrefs({ banglaLabels: e.target.checked })}
+                className="h-5 w-5"
+              />
+              Bangla labels (off = English only)
+            </label>
+            <label className="flex min-h-[48px] items-center gap-3 text-base font-semibold text-[var(--text)]">
+              <input
+                type="checkbox"
+                checked={prefs.pdfDrafts}
+                onChange={(e) => savePrefs({ pdfDrafts: e.target.checked })}
+                className="h-5 w-5"
+              />
+              Include drafts in PDF
+            </label>
+            <label className="flex min-h-[48px] items-center gap-3 text-base font-semibold text-[var(--text)]">
+              <input
+                type="checkbox"
+                checked={prefs.pdfDetail}
+                onChange={(e) => savePrefs({ pdfDetail: e.target.checked })}
+                className="h-5 w-5"
+              />
+              Include detail-check lines in PDF
+            </label>
+          </div>
 
           <h3 className="mt-4 text-base font-bold text-[var(--text)]">
             Air volumetric weight factor
@@ -6660,6 +8489,7 @@ export function App() {
 
           <h3 className="mt-5 text-base font-bold text-[var(--text)]">
             Factory layouts
+            <span className="bn-label block text-sm font-normal text-[var(--muted)]">কারখানার লেআউট</span>
           </h3>
           <p className="mt-0.5 text-sm text-[var(--dim)]">
             When you confirm an uploaded packing list, the app remembers where
@@ -6676,35 +8506,120 @@ export function App() {
           ) : (
             <ul className="mt-2 divide-y divide-[var(--border)]">
               {(layoutsQuery.data?.layouts ?? []).map((l) => {
-                let sheet = "";
+                let lay: FactoryLayout | null = null;
                 try {
-                  sheet = (JSON.parse(l.layoutJson) as FactoryLayout).sheetName;
+                  lay = JSON.parse(l.layoutJson) as FactoryLayout;
                 } catch {
-                  sheet = "";
+                  lay = null;
                 }
+                const stale = (lay?.version ?? 0) < LAYOUT_VERSION;
                 return (
-                  <li key={l.factory} className="flex items-center gap-2 py-2">
-                    <span className="flex-1 text-base text-[var(--text)]">
+                  <li key={l.factory} className="py-3">
+                    <p className="text-base text-[var(--text)]">
                       <span className="font-bold">{l.factory}</span>
-                      {sheet ? (
-                        <span className="block text-sm text-[var(--dim)]">
-                          Sheet “{sheet}” · saved{" "}
-                          {new Date(l.updatedAt).toLocaleDateString("en-GB", {
-                            day: "numeric",
-                            month: "short",
-                            year: "numeric",
-                          })}
+                      {stale ? (
+                        <span
+                          className="ml-2 rounded-full px-2 py-0.5 text-xs font-bold"
+                          style={{
+                            color: "var(--warn-ink)",
+                            backgroundColor: "var(--warn-bg)",
+                            border: "1px solid var(--warn-border)",
+                          }}
+                        >
+                          Old parser — will re-read on next upload
                         </span>
                       ) : null}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => deleteLayoutMutation.mutate(l.factory)}
-                      aria-label={`Delete saved layout for ${l.factory}`}
-                      className="min-h-11 rounded-lg px-3 py-2 text-sm font-semibold text-[var(--danger)]"
-                    >
-                      Delete
-                    </button>
+                    </p>
+                    <p className="mt-0.5 text-sm text-[var(--dim)]">
+                      {lay
+                        ? `Sheet “${lay.sheetName}” · header row ${lay.headerRow + 1} · ${Object.keys(lay.sizeCols).length} size columns · parser v${lay.version} · saved ${fmtDateDisplay(l.updatedAt)}`
+                        : `Saved ${fmtDateDisplay(l.updatedAt)}`}
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-end gap-2">
+                      <div>
+                        <label
+                          htmlFor={`rename-${l.factory}`}
+                          className="text-xs font-semibold text-[var(--dim)]"
+                        >
+                          Rename factory
+                        </label>
+                        <input
+                          id={`rename-${l.factory}`}
+                          type="text"
+                          {...FIELDS.saveFactoryLayout.factory}
+                          value={layoutRename[l.factory] ?? l.factory}
+                          onChange={(e) =>
+                            setLayoutRename((m) => ({
+                              ...m,
+                              [l.factory]: e.target.value,
+                            }))
+                          }
+                          className={inputCls}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = (layoutRename[l.factory] ?? "").trim();
+                          if (next && next !== l.factory) {
+                            layoutMutation.mutate({
+                              factory: next,
+                              layoutJson: l.layoutJson,
+                            });
+                            deleteLayoutMutation.mutate(l.factory);
+                            setSettingsMsg(
+                              `Layout renamed from ${l.factory} to ${next}.`,
+                            );
+                          }
+                        }}
+                        className="btn-secondary min-h-[48px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (lay) {
+                            layoutMutation.mutate({
+                              factory: l.factory,
+                              layoutJson: JSON.stringify({
+                                ...lay,
+                                version: 0,
+                              }),
+                            });
+                            setSettingsMsg(
+                              `${l.factory}: layout marked old — it will be re-detected fresh on the next upload.`,
+                            );
+                          }
+                        }}
+                        className="btn-secondary min-h-[48px] rounded-[10px] px-3 py-2 text-sm font-semibold"
+                      >
+                        Re-read fresh
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmState({
+                            title: `Delete layout for ${l.factory}?`,
+                            body: "The saved layout will be removed. The next upload for this factory is detected fresh. You can undo for 10 seconds.",
+                            confirmLabel: "Delete layout",
+                            onConfirm: () => {
+                              deleteLayoutMutation.mutate(l.factory);
+                              offerUndo(`Layout for ${l.factory} deleted`, () =>
+                                layoutMutation.mutate({
+                                  factory: l.factory,
+                                  layoutJson: l.layoutJson,
+                                }),
+                              );
+                            },
+                          })
+                        }
+                        aria-label={`Delete saved layout for ${l.factory}`}
+                        className="min-h-[48px] rounded-lg px-3 py-2 text-sm font-semibold text-[var(--danger)]"
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </li>
                 );
               })}
@@ -6783,9 +8698,27 @@ export function App() {
               );
             })}
           </div>
+          {capacityMessages.length > 0 ? (
+            <ul className="mt-3 space-y-1" aria-live="polite">
+              {capacityMessages.map((m) => (
+                <li
+                  key={m}
+                  className="text-sm font-semibold"
+                  style={{
+                    color: m.startsWith("Warning")
+                      ? "var(--warn-ink)"
+                      : "var(--danger)",
+                  }}
+                >
+                  {m.startsWith("Warning") ? "⚠ " : "✗ "}
+                  {m}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <button
             type="button"
-            disabled={capacityMutation.isPending}
+            disabled={capacityMutation.isPending || capacityInvalid}
             onClick={() =>
               capacityMutation.mutate(
                 JSON.stringify(capacityDraft ?? capacities),
@@ -6810,7 +8743,7 @@ export function App() {
           <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-base text-[var(--text)]">
             <li>Pick the factory, type the PO number and order qty. Buyer is Payperwear by default.</li>
             <li>
-              Type the dummy / booking figures and the final figures — or upload a
+              Type the booking (dummy) figures and the final figures — or upload a
               CSV / Excel file, or paste figures from an email or WhatsApp message.
               Uploads and pastes always show a confirm screen first; nothing is
               filled without your OK. Uploading a factory packing list Excel
@@ -6860,14 +8793,15 @@ export function App() {
             </button>
           ) : (
             <>
-              <button
-                type="button"
-                onClick={() => goStep(wizardStep - 1)}
-                disabled={wizardStep <= 1}
-                className="btn-secondary min-h-[52px] flex-1 rounded-[10px] px-3 py-2 text-base font-semibold disabled:opacity-50"
-              >
-                ← Back
-              </button>
+              {wizardStep > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => goStep(wizardStep - 1)}
+                  className="btn-secondary min-h-[52px] flex-1 rounded-[10px] px-3 py-2 text-base font-semibold"
+                >
+                  ← Back
+                </button>
+              ) : null}
               {wizardStep === 5 ? (
                 <>
                   <button
@@ -6914,7 +8848,10 @@ export function App() {
         <ImportConfirmDialog
           pending={pendingImport}
           onConfirm={confirmImport}
-          onCancel={() => setPendingImport(null)}
+          onCancel={() => {
+            setPendingImport(null);
+            showToast("Cancelled — your typed figures are unchanged");
+          }}
         />
       ) : null}
 
@@ -6924,7 +8861,10 @@ export function App() {
           source={pendingDetail.source}
           typedOrderQty={orderQty}
           onConfirm={confirmDetail}
-          onCancel={() => setPendingDetail(null)}
+          onCancel={() => {
+            setPendingDetail(null);
+            showToast("Cancelled — your typed figures are unchanged");
+          }}
         />
       ) : null}
 
@@ -6933,6 +8873,12 @@ export function App() {
           multi={pendingMulti.multi}
           target={pendingMulti.target}
           typedOrderQty={orderQty}
+          layoutNote={
+            pendingMultiLayoutApplied
+              ? "Saved layout applied — figures may differ from a fresh read."
+              : null
+          }
+          onReReadFresh={() => void reReadFreshMulti()}
           onConfirm={(prevMap, orderChoice) =>
             void confirmMulti(prevMap, orderChoice)
           }
@@ -6941,13 +8887,10 @@ export function App() {
       ) : null}
 
       {invoiceDup ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Invoice number already used under a different PO"
+        <ModalShell
+          label="Invoice number already used under a different PO"
+          onCancel={() => setInvoiceDup(null)}
         >
-          <div className="w-full max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-5">
             <h2 className="font-display text-lg font-bold text-[var(--text)]">
               Invoice {invoiceNo.trim()} is already used
             </h2>
@@ -6993,18 +8936,14 @@ export function App() {
                 Cancel
               </button>
             </div>
-          </div>
-        </div>
+        </ModalShell>
       ) : null}
 
       {pendingBackupImport ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Restore backup"
+        <ModalShell
+          label="Restore backup"
+          onCancel={() => setPendingBackupImport(null)}
         >
-          <div className="w-full max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-5">
             <h2 className="font-display text-lg font-bold text-[var(--text)]">
               Restore this backup?
             </h2>
@@ -7032,25 +8971,22 @@ export function App() {
                 Cancel
               </button>
             </div>
-          </div>
-        </div>
+        </ModalShell>
       ) : null}
 
       {chaseItem ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Chase message for PO ${chaseItem.poNumber}`}
+        <ModalShell
+          label={`Chase message for PO ${chaseItem.poNumber}`}
+          onCancel={() => setChaseItem(null)}
         >
-          <div className="w-full max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-5 shadow-[var(--shadow)]">
             <h2 className="font-display text-lg font-bold text-[var(--text)]">
               Chase — PO {chaseItem.poNumber}
             </h2>
             <p className="mt-1 text-sm text-[var(--dim)]">
-              This check has been “Sent to factory” for more than 2 working
-              days. Copy this follow-up message and send it yourself — nothing
-              is sent from this app.
+              This check still needs chasing — its booking cut-off is close
+              or has passed, or it has been waiting at “Sent to factory” for
+              more than 2 working days. Copy this follow-up message and
+              send it yourself — nothing is sent from this app.
             </p>
             <label htmlFor="chase-text" className="sr-only">
               Chase message text
@@ -7078,18 +9014,14 @@ export function App() {
                 Close
               </button>
             </div>
-          </div>
-        </div>
+        </ModalShell>
       ) : null}
 
       {dupChoices ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label="This PO is already in history"
+        <ModalShell
+          label="This PO is already in history"
+          onCancel={() => setDupChoices(null)}
         >
-          <div className="w-full max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-5">
             <h2 className="font-display text-lg font-bold text-[var(--text)]">
               PO {poNumber.trim()} is already in History
             </h2>
@@ -7133,6 +9065,132 @@ export function App() {
                 Cancel
               </button>
             </div>
+        </ModalShell>
+      ) : null}
+
+      {confirmState ? (
+        <ModalShell
+          label={confirmState.title}
+          onCancel={() => setConfirmState(null)}
+        >
+          <h2 className="font-display text-lg font-bold text-[var(--text)]">
+            {confirmState.title}
+          </h2>
+          <p className="mt-1 text-sm text-[var(--dim)]">{confirmState.body}</p>
+          <div className="mt-4 flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const fn = confirmState.onConfirm;
+                setConfirmState(null);
+                fn();
+              }}
+              className="btn-primary min-h-[52px] rounded-[10px] px-5 py-3 text-lg font-bold"
+            >
+              {confirmState.confirmLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmState(null)}
+              className="btn-secondary min-h-[52px] rounded-[10px] px-4 py-3 text-base font-semibold"
+            >
+              Cancel
+            </button>
+          </div>
+        </ModalShell>
+      ) : null}
+
+      {chaseOpen ? (
+        <ModalShell
+          label={`Chase drafts for PO ${poNumber.trim()}`}
+          onCancel={() => setChaseOpen(false)}
+        >
+          <h2 className="font-display text-lg font-bold text-[var(--text)]">
+            Chase — PO {poNumber.trim() || "—"}
+          </h2>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            Copy-only drafts — nothing is sent from this app. Booking
+            cut-off: {cutOffDate ? fmtDateDisplay(cutOffDate) : "not set"}.
+          </p>
+          <h3 className="mt-3 text-base font-bold text-[var(--text)]">
+            To factory — confirm booking amendment / corrected file
+          </h3>
+          <label htmlFor="chase-factory-text" className="sr-only">
+            Chase draft to the factory
+          </label>
+          <textarea
+            id="chase-factory-text"
+            readOnly
+            rows={9}
+            value={currentChaseDrafts.factory}
+            className="mt-1.5 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
+          />
+          <button
+            type="button"
+            onClick={() => void copyText(currentChaseDrafts.factory, "chaseFactory")}
+            className="btn-primary mt-2 min-h-[52px] w-full rounded-[10px] px-5 py-3 text-lg font-bold"
+          >
+            {copied === "chaseFactory" ? "Copied" : "Copy factory chase draft"}
+          </button>
+          <h3 className="mt-4 text-base font-bold text-[var(--text)]">
+            To buyer — confirm approval
+          </h3>
+          <label htmlFor="chase-buyer-text" className="sr-only">
+            Chase draft to the buyer
+          </label>
+          <textarea
+            id="chase-buyer-text"
+            readOnly
+            rows={9}
+            value={currentChaseDrafts.buyer}
+            className="mt-1.5 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
+          />
+          <button
+            type="button"
+            onClick={() => void copyText(currentChaseDrafts.buyer, "chaseBuyer")}
+            className="btn-secondary mt-2 min-h-[52px] w-full rounded-[10px] px-5 py-3 text-lg font-bold"
+          >
+            {copied === "chaseBuyer" ? "Copied" : "Copy buyer chase draft"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setChaseOpen(false)}
+            className="btn-secondary mt-2 min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold"
+          >
+            Close
+          </button>
+        </ModalShell>
+      ) : null}
+
+      {toast ? (
+        <div
+          className="no-print fixed inset-x-0 bottom-24 z-[60] flex justify-center px-4 md:bottom-6"
+          role="status"
+        >
+          <p className="rounded-full bg-[var(--text)] px-4 py-2.5 text-sm font-semibold text-[var(--bg)] shadow-[var(--shadow)]">
+            {toast}
+          </p>
+        </div>
+      ) : null}
+
+      {undoState ? (
+        <div
+          className="no-print fixed inset-x-0 bottom-40 z-[60] flex justify-center px-4 md:bottom-20"
+          role="status"
+        >
+          <div className="flex items-center gap-3 rounded-full bg-[var(--text)] py-1.5 pl-4 pr-1.5 text-[var(--bg)] shadow-[var(--shadow)]">
+            <p className="text-sm font-semibold">{undoState.label}</p>
+            <button
+              type="button"
+              onClick={() => {
+                const fn = undoState.undo;
+                setUndoState(null);
+                fn();
+              }}
+              className="min-h-[44px] rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold text-[var(--text)]"
+            >
+              Undo
+            </button>
           </div>
         </div>
       ) : null}
