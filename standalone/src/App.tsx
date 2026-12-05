@@ -230,7 +230,7 @@ const WIZARD_STEPS = [
 const SAVE_TIMEOUT_MS = 15000;
 // Build stamp shown in the footer — update this text on every build so
 // the deployed build can be identified from the page itself.
-const BUILD_STAMP = "Build 2026-12-05 · v4 multi-style";
+const BUILD_STAMP = "Build 2026-12-05 · v4.1 verdict";
 
 type ThemeChoice = "light" | "dark" | "system";
 
@@ -2024,6 +2024,9 @@ export function App() {
 
   // Hold reasons driven by individual styles: the strictest style
   // drives the overall verdict — a problem style is never averaged away.
+  // Per-style EXCESS is deliberately NOT a hold reason: under the verdict
+  // priority it is an "Amend booking" driver (see multiAmendReasons),
+  // while a per-style SHORTAGE beyond tolerance stays a Hold reason.
   const multiHoldReasons = useMemo(() => {
     const out: string[] = [];
     if (!activeMulti) return out;
@@ -2038,10 +2041,6 @@ export function App() {
         out.push(
           `Style ${r.styleName}: order qty not stated on the sheet — its balance cannot be confirmed.`,
         );
-      } else if (r.pct != null && r.pct > toleranceNum) {
-        out.push(
-          `Style ${r.styleName}: cumulative excess +${fmtVal((r.cumulative ?? 0) - r.orderQty, 0)} pcs (${fmtPct(r.pct)}) — buyer approval required.`,
-        );
       } else if (
         r.pct != null &&
         r.pct < 0 &&
@@ -2050,6 +2049,22 @@ export function App() {
       ) {
         out.push(
           `Short shipment — buyer confirmation required: Style ${r.styleName} balance remaining ${fmtVal(r.balance, 0)} pcs.`,
+        );
+      }
+    }
+    return out;
+  }, [activeMulti, styleCalcs, toleranceNum]);
+
+  // Amend-booking reasons driven by individual styles: a cumulative
+  // excess beyond tolerance on any style (verdict priority rule 3).
+  const multiAmendReasons = useMemo(() => {
+    const out: string[] = [];
+    if (!activeMulti) return out;
+    for (const r of styleCalcs) {
+      if (r.orderQty == null) continue;
+      if (r.pct != null && r.pct > toleranceNum) {
+        out.push(
+          `Style ${r.styleName}: cumulative excess +${fmtVal((r.cumulative ?? 0) - r.orderQty, 0)} pcs (${fmtPct(r.pct)}) — buyer approval required.`,
         );
       }
     }
@@ -2122,33 +2137,40 @@ export function App() {
   }, [activeMulti, styleCalcs, detailResult, savedDetailSummary]);
 
   // ----- effective verdict ------------------------------------------------------
-  // Priority order: (i) a detail-check Problem, a detail check that was
-  // not run, unchecked style sheets, or a short shipment beyond
-  // tolerance → Hold. (ii) Document errors block "OK to proceed": with
-  // changed figures → Amend booking + "Corrected file required"; with
-  // matching figures → Hold. (iii) OK only when the summary figures,
-  // the detail check and the document scan all pass. A skipped or
-  // failed check never makes the verdict less strict.
+  // Verdict priority (v4.1, applied in this order):
+  // 1. Detail check Problem, unchecked styles, or unreadable sheets → Hold.
+  // 2. Short shipment beyond tolerance (any style, or the summary total)
+  //    → Hold, "Short shipment — buyer confirmation required".
+  // 3. Final ≠ Dummy on any figure, or cumulative excess beyond
+  //    tolerance → "Amend booking before handover". Document errors
+  //    alongside add "Corrected file required"; the excess adds the
+  //    buyer-approval sentence (analysis.excessNote).
+  // 4. Figures match Dummy and no excess, but document errors exist
+  //    → Hold.
+  // 5. Detail check not run (typed figures only): the verdict comes
+  //    from rules 2–3 on the summary figures, always with the
+  //    "Detail check not run — summary figures only" warning, and
+  //    rule 6 (green OK) is blocked.
+  // 6. "OK to proceed" only when the summary figures, the detail
+  //    check and the document scan all pass.
+  // Document-incomplete (missing header fields, file not confirmed
+  // clean) with no document errors keeps Hold, as before.
   const effective = useMemo(() => {
     const base = analysis;
-    let verdict: Verdict = base.verdict;
     const holdReasons: string[] = [];
     let shortHeading = false;
     // Hold conditions are gathered even when figures are missing: a
-    // failed or skipped check outranks "Incomplete". Incomplete is
-    // only for missing user inputs when no check has failed; missing
-    // figures are then listed as additional reasons under Hold.
-    if (!detailStatus.ran) {
-      holdReasons.push(
-        "Detail check not run yet — upload the final packing list file with the Final figures and confirm the detail check before handover.",
-      );
-    }
+    // failed check outranks "Incomplete". Incomplete is only for
+    // missing user inputs when no check has failed; missing figures
+    // are then listed as additional reasons under Hold.
+    // Rule 1: detail problems, unchecked styles, unreadable sheets.
     for (const p of detailStatus.problems) {
       holdReasons.push(`Detail check problem — ${p}`);
     }
-    // Version 4: per-style hold reasons (excess / shortage per style,
-    // missing style order qty, unreadable sheets). Style detail
-    // problems are already listed above via detailStatus.problems.
+    // Per-style hold reasons (shortage per style, missing style order
+    // qty, unreadable sheets). Style detail problems are already
+    // listed above via detailStatus.problems; per-style excess is an
+    // Amend driver (multiAmendReasons), never a Hold reason.
     for (const r of multiHoldReasons) {
       if (r.includes("detail check problem")) continue;
       if (!holdReasons.includes(r)) holdReasons.push(r);
@@ -2159,6 +2181,7 @@ export function App() {
           "Some style sheets in the file were NOT checked.",
       );
     }
+    // Rule 2: short shipment beyond tolerance on the summary total.
     if (base.shortBeyond && detailStatus.unchecked.length === 0) {
       holdReasons.push(
         `Short shipment — buyer confirmation required for the balance of ${fmtVal(base.shortBalance, 0)} pcs before handover.`,
@@ -2166,8 +2189,11 @@ export function App() {
       shortHeading =
         detailStatus.ran &&
         detailStatus.problems.length === 0 &&
-        detailStatus.unchecked.length === 0;
+        detailStatus.unchecked.length === 0 &&
+        holdReasons.length === 1;
     }
+    // Document-incomplete keeps Hold when there are no document
+    // errors to drive rules 3–4 (the file was not confirmed clean).
     if (
       detailStatus.docIncomplete &&
       detailStatus.docErrors.length === 0
@@ -2176,15 +2202,44 @@ export function App() {
         `Document check incomplete: ${detailStatus.docIncomplete} The file was not confirmed clean.`,
       );
     }
+    // Rule 3 driver: changed figures, or a cumulative excess beyond
+    // tolerance — on the summary total (analysis marks that case
+    // "hold" on its own; here it is an Amend driver) or on any style.
+    const excessBeyond =
+      (base.excessPcs != null &&
+        base.excessPct != null &&
+        base.excessPcs > 0 &&
+        base.excessPct > toleranceNum) ||
+      multiAmendReasons.length > 0;
+    const detailNotRun = !detailStatus.ran;
+    const detailNotRunWarning = detailNotRun
+      ? "Detail check not run — summary figures only. Upload the final packing list file to run the detail check before handover."
+      : null;
+    let verdict: Verdict;
     if (holdReasons.length > 0) {
       verdict = "hold";
+    } else if (base.verdict === "incomplete") {
+      verdict = "incomplete";
+    } else if (base.anyChange || excessBeyond) {
+      // Rule 3 (document errors, if any, add "Corrected file required"
+      // to the reasons below — they do not escalate this to Hold).
+      verdict = "amend";
     } else if (detailStatus.docErrors.length > 0) {
-      verdict =
-        base.verdict === "incomplete"
-          ? "hold"
-          : base.anyChange
-            ? "amend"
-            : "hold";
+      // Rule 4: figures match and no excess, but the file has errors.
+      verdict = "hold";
+    } else if (base.verdict === "hold") {
+      // The summary analysis only reaches "hold" on its own for an
+      // excess beyond tolerance, which rule 3 makes an Amend.
+      verdict = "amend";
+    } else {
+      verdict = base.verdict;
+    }
+    // Rule 5: a summary-only check never shows green OK — with no
+    // rule 2–3 driver and no other problem, the un-run detail check
+    // itself holds the shipment, with the warning as its reason.
+    if (detailNotRun && verdict === "ok") {
+      verdict = "hold";
+      if (detailNotRunWarning) holdReasons.push(detailNotRunWarning);
     }
     let reasons: string[];
     if (verdict === "ok") {
@@ -2198,6 +2253,7 @@ export function App() {
     } else if (verdict === "hold") {
       reasons = [
         ...holdReasons,
+        ...multiAmendReasons.filter((r) => !holdReasons.includes(r)),
         ...base.reasons.filter((r) => !holdReasons.includes(r)),
       ];
       if (detailStatus.docErrors.length > 0) {
@@ -2212,10 +2268,19 @@ export function App() {
               "Corrected file required — the packing list file has document errors (see the detail check).",
             ]
           : []),
+        ...multiAmendReasons,
         ...base.reasons,
       ];
     } else {
       reasons = base.reasons.length > 0 ? base.reasons : base.issues.map((i) => i.text);
+    }
+    // Rule 5 warning: always shown for a summary-only check, first in
+    // the reason list (and rendered prominently in the verdict card).
+    if (detailNotRunWarning && verdict !== "ok") {
+      reasons = [
+        detailNotRunWarning,
+        ...reasons.filter((r) => r !== detailNotRunWarning),
+      ];
     }
     const strip = (s: string) => s.replace(/\.+$/, "");
     const reasonLine =
@@ -2229,9 +2294,21 @@ export function App() {
       detailStatus.problems.length > 0 ||
       detailStatus.docIncomplete != null ||
       detailStatus.unchecked.length > 0 ||
-      multiHoldReasons.length > 0;
-    return { verdict, reasons, reasonLine, shortHeading, correctionPending };
-  }, [analysis, detailStatus, multiHoldReasons]);
+      multiHoldReasons.some(
+        (r) =>
+          r.includes("detail check problem") ||
+          r.includes("could not be read") ||
+          r.includes("order qty not stated"),
+      );
+    return {
+      verdict,
+      reasons,
+      reasonLine,
+      shortHeading,
+      correctionPending,
+      detailNotRunWarning,
+    };
+  }, [analysis, detailStatus, multiHoldReasons, multiAmendReasons, toleranceNum]);
 
   // Autosave the typed inputs on this device.
   useEffect(() => {
@@ -3491,9 +3568,45 @@ export function App() {
       const hasProblems =
         multi.styles.some((s) => s.result.lines.some((l) => !l.ok)) ||
         multi.unreadableSheets.length > 0;
-      if (hasProblems || multi.docCheckNote) batchVerdict = "hold";
-      else if (multi.docErrors.length > 0) {
-        batchVerdict = batchAnalysis.anyChange ? "amend" : "hold";
+      // Same verdict priority as the main check (v4.1): detail
+      // problems / unreadable sheets and short shipments beyond
+      // tolerance hold; changed figures or an excess beyond tolerance
+      // amend the booking (document errors only add "Corrected file
+      // required"); document errors with matching figures hold; a
+      // document-incomplete scan with no document errors holds.
+      const batchExcessBeyond =
+        (batchAnalysis.excessPcs != null &&
+          batchAnalysis.excessPct != null &&
+          batchAnalysis.excessPcs > 0 &&
+          batchAnalysis.excessPct > toleranceNum) ||
+        multi.styles.some((s) => {
+          if (s.orderQty == null || s.seaQty == null) return false;
+          const prev =
+            parseNum(prevMap[s.sheetName] ?? "") ?? s.previousQty ?? 0;
+          const pct =
+            ((prev + s.seaQty + s.airQty - s.orderQty) / s.orderQty) * 100;
+          return pct > toleranceNum;
+        });
+      const batchStyleShort = multi.styles.some((s) => {
+        if (s.orderQty == null || s.seaQty == null) return false;
+        const prev =
+          parseNum(prevMap[s.sheetName] ?? "") ?? s.previousQty ?? 0;
+        const pct =
+          ((prev + s.seaQty + s.airQty - s.orderQty) / s.orderQty) * 100;
+        return pct < 0 && Math.abs(pct) > toleranceNum;
+      });
+      if (hasProblems || batchAnalysis.shortBeyond || batchStyleShort) {
+        batchVerdict = "hold";
+      } else if (multi.docCheckNote && multi.docErrors.length === 0) {
+        batchVerdict = "hold";
+      } else if (batchAnalysis.verdict !== "incomplete") {
+        if (batchAnalysis.anyChange || batchExcessBeyond) {
+          batchVerdict = "amend";
+        } else if (multi.docErrors.length > 0) {
+          batchVerdict = "hold";
+        } else if (batchVerdict === "hold") {
+          batchVerdict = "amend";
+        }
       }
       let savedId: number | null = null;
       let note = "";
@@ -5260,6 +5373,19 @@ export function App() {
             {effective.reasonLine ? (
               <p className="mt-3 text-base font-bold text-[var(--text)]">
                 {effective.reasonLine}
+              </p>
+            ) : null}
+            {effective.detailNotRunWarning ? (
+              <p
+                className="mt-3 rounded-[10px] border px-3.5 py-3 text-base font-bold"
+                style={{
+                  borderColor: "var(--warn-border)",
+                  backgroundColor: "var(--warn-bg)",
+                  color: "var(--warn-ink)",
+                }}
+                role="alert"
+              >
+                ⚠ {effective.detailNotRunWarning}
               </p>
             ) : null}
             <ul className="mt-3 list-disc space-y-1 pl-5 text-base text-[var(--text)]">
