@@ -194,6 +194,9 @@ const WIZARD_STEPS = [
   { en: "Drafts", bn: "খসড়া" },
 ];
 const SAVE_TIMEOUT_MS = 15000;
+// Build stamp shown in the footer — update this text on every build so
+// the deployed build can be identified from the page itself.
+const BUILD_STAMP = "Build 2026-12-05 · ranges v7";
 
 type ThemeChoice = "light" | "dark" | "system";
 
@@ -1053,6 +1056,11 @@ function DetailConfirmDialog({
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             Detail check — {source}
           </h2>
+          <p className="num mt-1 text-xs text-[var(--dim)]">
+            {result.debug
+              ? result.debug.text
+              : "Parser: no detail table recognised in this file"}
+          </p>
           {!result.recognised ? (
             <>
               <p className="mt-2 text-base text-[var(--text)]">
@@ -5026,6 +5034,9 @@ export function App() {
         </section>
         </>
         ) : null}
+        <footer className="no-print mt-10 border-t border-[var(--hairline)] pt-4 pb-2 text-center">
+          <p className="num text-xs text-[var(--muted)]">{BUILD_STAMP}</p>
+        </footer>
       </main>
       </div>
 

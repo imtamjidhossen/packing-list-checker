@@ -5,6 +5,12 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Build 2026-12-05 · ranges v7: the app now shows a build stamp in the
+  footer and a "Parser:" debug line in every confirm dialog. Fixed the
+  last "carton ranges could not be read" cause — layouts saved by older
+  builds could be missing the range columns; layouts are now versioned,
+  old ones are re-detected from the file and re-saved, and ranges are
+  always worked out from the uploaded file itself.
 - Complete visual redesign: a calmer professional look (light grey
   background, white cards, navy and teal), a sidebar on desktop with a
   dashboard showing real statistics from saved checks, History renamed

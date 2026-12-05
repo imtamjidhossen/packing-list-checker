@@ -237,10 +237,15 @@
   }
 }
 
-/* Touch targets: at least 44px tall for interactive controls. */
+/* Touch targets: at least 44px tall for interactive controls, and
+   text-entry fields at least 48px so the phone wizard's inputs are
+   comfortable one-thumb targets. */
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
     min-height: 2.75rem;
+  }
+  input:not([type="checkbox"], [type="radio"]), select, textarea {
+    min-height: 3rem;
   }
   body {
     font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
