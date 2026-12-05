@@ -5,6 +5,13 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Verdict priority fix (Build 2026-12-05 · v4.1 verdict): document
+  errors alongside changed figures now give "Amend booking before
+  handover" with "Corrected file required" instead of Hold, and a
+  typed summary-only check takes its verdict from the summary figures
+  with a prominent "Detail check not run — summary figures only"
+  warning (never green). Detail problems, short shipments and
+  incomplete documents still Hold.
 - Version 4 — multi-style (Build 2026-12-05 · v4 multi-style): every
   style sheet in a workbook is now checked (Mahdeen 6 styles, RKG 8
   styles), with per-style figures, previous-shipment quantities and
