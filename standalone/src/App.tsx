@@ -1,4 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Building2,
+  CheckCircle2,
+  ClipboardCheck,
+  ClipboardList,
+  FileText,
+  History as HistoryIcon,
+  LayoutDashboard,
+  Moon,
+  Monitor,
+  OctagonAlert,
+  PencilLine,
+  Plus,
+  SearchX,
+  Settings as SettingsIcon,
+  Sun,
+} from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
@@ -1453,7 +1470,7 @@ export function App() {
   );
   // Layout state: History is its own view; on phones the check is a
   // step wizard (1 Order, 2 Dummy, 3 Final, 4 Detail, 5 Result, 6 Drafts).
-  const [view, setView] = useState<"check" | "history">("check");
+  const [view, setView] = useState<"check" | "history" | "settings">("check");
   const [wizardStep, setWizardStep] = useState(1);
   const [maxStep, setMaxStep] = useState(1);
   const [pendingDetail, setPendingDetail] = useState<{
@@ -2873,140 +2890,410 @@ export function App() {
     buyer.trim().charAt(0) ||
     "P"
   ).toUpperCase();
+
+  // ----- dashboard data (real saved checks only) ----------------------------
+  const allChecks = history.data?.checks ?? [];
+  const dashStats = {
+    total: allChecks.length,
+    ok: allChecks.filter((c) => c.verdict === "ok").length,
+    amend: allChecks.filter((c) => c.verdict === "amend").length,
+    hold: allChecks.filter((c) => c.verdict === "hold").length,
+    factories: new Set(allChecks.map((c) => c.factory).filter(Boolean)).size,
+  };
+  const recentChecks = allChecks.slice(0, 5);
+  const statusLabel = (s: CheckStatus) =>
+    STATUS_OPTIONS.find((o) => o.value === s)?.label ?? s;
+
+  const navItems = [
+    { key: "check", label: "Checker", Icon: LayoutDashboard },
+    { key: "history", label: "My checks", Icon: HistoryIcon },
+    { key: "settings", label: "Settings", Icon: SettingsIcon },
+  ] as const;
+
+  const themeControl = (compact: boolean) => (
+    <div
+      role="radiogroup"
+      aria-label="Theme"
+      className="inline-flex items-center overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface-alt)] p-0.5"
+    >
+      {(
+        [
+          { v: "light", label: "Light", Icon: Sun },
+          { v: "dark", label: "Dark", Icon: Moon },
+          { v: "system", label: "System", Icon: Monitor },
+        ] as { v: ThemeChoice; label: string; Icon: typeof Sun }[]
+      ).map(({ v, label, Icon }) => (
+        <button
+          key={v}
+          type="button"
+          role="radio"
+          aria-checked={theme === v}
+          aria-label={`${label} theme`}
+          onClick={() => setTheme(v)}
+          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-full font-semibold ${
+            compact ? "px-2.5 text-[11px]" : "flex-1 px-3 text-[13px]"
+          }`}
+          style={{
+            backgroundColor: theme === v ? "var(--accent)" : "transparent",
+            color: theme === v ? "var(--accent-ink)" : "var(--dim)",
+          }}
+        >
+          <Icon size={15} aria-hidden="true" />
+          {compact ? null : label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const verdictBadge = (item: HistoryItem) => (
+    <span
+      className="rounded-full px-2.5 py-1 text-xs font-bold"
+      style={{
+        color:
+          item.verdict === "ok"
+            ? "var(--ok)"
+            : item.verdict === "tolerance"
+              ? "var(--warn-ink)"
+              : item.verdict === "incomplete"
+                ? "var(--dim)"
+                : "var(--danger)",
+        backgroundColor:
+          item.verdict === "ok"
+            ? "var(--ok-bg)"
+            : item.verdict === "tolerance"
+              ? "var(--warn-bg)"
+              : item.verdict === "incomplete"
+                ? "var(--surface-alt)"
+                : "var(--danger-bg)",
+      }}
+    >
+      {VERDICT_BADGES[item.verdict]}
+    </span>
+  );
   return (
-    <div className="min-h-screen bg-[var(--bg)]">
+    <div className="min-h-screen bg-[var(--bg)] md:flex">
       <SafeAreaTopScrim backgroundColor="var(--surface)" />
-      <header
-        className="no-print sticky top-0 z-40 border-b border-[var(--border)] backdrop-blur-md"
-        style={{ backgroundColor: "var(--header-bg)" }}
-      >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 py-2.5 sm:px-4 md:max-w-6xl">
-          {/* Row 1: title + compact theme switch (pills ≥44px tall). */}
-          <div className="flex items-center gap-2.5">
+      {/* Sidebar — desktop app shell */}
+      <aside className="no-print sticky top-0 z-40 hidden h-screen w-[248px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] md:flex">
+        <div className="flex items-center gap-2.5 px-4 pb-1 pt-5">
+          <span
+            aria-hidden="true"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] text-white shadow-[var(--shadow-primary)]"
+            style={{ backgroundImage: "var(--primary-gradient)" }}
+          >
+            <ClipboardCheck size={20} />
+          </span>
+          <div className="min-w-0">
+            <p className="font-display truncate text-[15px] font-bold leading-tight text-[var(--text)]">
+              Packing List Checker
+            </p>
+            <p className="text-xs text-[var(--dim)]">Shipment verification</p>
+          </div>
+        </div>
+        <div className="px-3 pt-4">
+          <button
+            type="button"
+            onClick={handleNew}
+            className="btn-teal flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[10px] px-3 py-2 text-sm font-bold"
+          >
+            <Plus size={18} aria-hidden="true" />
+            New check
+          </button>
+        </div>
+        <nav aria-label="Main" className="mt-4 flex flex-col gap-1 px-3">
+          {navItems.map(({ key, label, Icon }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setView(key)}
+              aria-current={view === key ? "page" : undefined}
+              className={`nav-item flex min-h-[44px] items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-sm font-semibold ${
+                view === key ? "nav-item-active" : ""
+              }`}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span className="flex-1">{label}</span>
+              {key === "history" && dashStats.total > 0 ? (
+                <span className="num rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
+                  {dashStats.total}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </nav>
+        <div className="mt-auto px-4 pb-5">
+          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+            Theme
+          </p>
+          {themeControl(false)}
+          <div className="mt-4 flex items-center gap-2.5 border-t border-[var(--hairline)] pt-4">
             <span
               aria-hidden="true"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] text-[16px] font-extrabold text-white shadow-[var(--shadow-primary)] sm:h-10 sm:w-10 sm:text-[18px]"
-              style={{ backgroundImage: "var(--primary-gradient)" }}
-            >
-              ✓
-            </span>
-            <div className="min-w-0 flex-1">
-              <h1
-                className="font-display truncate text-[17px] font-extrabold leading-tight sm:text-[22px]"
-                style={{ color: "var(--header-text)" }}
-              >
-                Packing List Checker
-              </h1>
-              <p
-                className="truncate text-[13px] font-medium"
-                style={{ color: "var(--header-dim)" }}
-              >
-                PO {poNumber.trim() || "—"} • {factory.trim() || "No factory"}
-              </p>
-            </div>
-            <span
-              className="hidden items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[13px] font-semibold text-[var(--text)] sm:inline-flex"
-              aria-label={`Buyer: ${buyer.trim() || "Payperwear"}`}
-            >
-              <span
-                aria-hidden="true"
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ backgroundColor: "#12b76a" }}
-              />
-              {buyer.trim() || "Payperwear"}
-            </span>
-            <div
-              role="radiogroup"
-              aria-label="Theme"
-              className="inline-flex shrink-0 items-center overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface-alt)] p-0.5"
-            >
-              {(
-                [
-                  { v: "light", label: "Light" },
-                  { v: "dark", label: "Dark" },
-                  { v: "system", label: "System" },
-                ] as { v: ThemeChoice; label: string }[]
-              ).map((o) => (
-                <button
-                  key={o.v}
-                  type="button"
-                  role="radio"
-                  aria-checked={theme === o.v}
-                  onClick={() => setTheme(o.v)}
-                  className="min-h-[44px] rounded-full px-2 py-1 text-[11px] font-semibold sm:px-3 sm:text-[13px]"
-                  style={{
-                    backgroundColor:
-                      theme === o.v ? "var(--accent)" : "transparent",
-                    color: theme === o.v ? "var(--accent-ink)" : "var(--dim)",
-                  }}
-                >
-                  {o.label}
-                </button>
-              ))}
-            </div>
-            <span
-              aria-hidden="true"
-              className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-[var(--accent)] sm:flex"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-[var(--accent)]"
               style={{ backgroundColor: "var(--accent-tint)" }}
             >
               {avatarInitial}
             </span>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-[var(--text)]">
+                {signature.trim().split("\n")[0]?.trim() || "No signature saved"}
+              </p>
+              <p className="truncate text-xs text-[var(--dim)]">
+                Buyer · {buyer.trim() || "Payperwear"}
+              </p>
+            </div>
           </div>
-          {/* Row 2: actions. On phone only History / New check stay in the
-              header (Save and Download live in the Drafts step and the
-              sticky bar), so the header is exactly two rows and nothing
-              is wider than the viewport. */}
-          <div className="no-print flex flex-wrap items-center gap-2">
-            {view === "history" ? (
-              <button
-                type="button"
-                onClick={() => setView("check")}
-                className="btn-secondary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold"
-              >
-                ← Back to check
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setView("history")}
-                className="btn-secondary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold"
-              >
-                History · ইতিহাস
-              </button>
-            )}
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+      {/* Top bar — mobile: brand, theme, tab navigation */}
+      <header
+        className="no-print sticky top-0 z-40 border-b border-[var(--border)] backdrop-blur-md md:hidden"
+        style={{ backgroundColor: "var(--header-bg)" }}
+      >
+        <div className="flex items-center gap-2.5 px-3 py-2.5">
+          <span
+            aria-hidden="true"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-white shadow-[var(--shadow-primary)]"
+            style={{ backgroundImage: "var(--primary-gradient)" }}
+          >
+            <ClipboardCheck size={18} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p
+              className="font-display truncate text-[16px] font-bold leading-tight"
+              style={{ color: "var(--header-text)" }}
+            >
+              Packing List Checker
+            </p>
+            <p
+              className="truncate text-[13px] font-medium"
+              style={{ color: "var(--header-dim)" }}
+            >
+              PO {poNumber.trim() || "—"} • {factory.trim() || "No factory"}
+            </p>
+          </div>
+          {themeControl(true)}
+        </div>
+        <nav aria-label="Main" className="flex gap-1 px-3 pb-2">
+          {navItems.map(({ key, label, Icon }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setView(key)}
+              aria-current={view === key ? "page" : undefined}
+              className={`nav-item flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[10px] px-2 py-2 text-[13px] font-semibold ${
+                view === key ? "nav-item-active" : ""
+              }`}
+            >
+              <Icon size={16} aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </nav>
+      </header>
+      {/* Context bar — desktop: current shipment + primary actions */}
+      <div
+        className="no-print sticky top-0 z-40 hidden border-b border-[var(--border)] backdrop-blur-md md:block"
+        style={{ backgroundColor: "var(--header-bg)" }}
+      >
+        <div className="mx-auto flex w-full max-w-6xl items-center gap-3 px-6 py-3">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[15px] font-bold text-[var(--text)]">
+              {view === "history"
+                ? "My checks"
+                : view === "settings"
+                  ? "Settings"
+                  : `PO ${poNumber.trim() || "—"} • ${factory.trim() || "No factory"}`}
+            </p>
+            <p className="truncate text-[13px] text-[var(--dim)]">
+              {view === "history"
+                ? "Saved checks, statuses and exports"
+                : view === "settings"
+                  ? "Factory layouts and container capacities"
+                  : "Dummy / booking figures vs the final packing list"}
+            </p>
+          </div>
+          <span
+            className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[13px] font-semibold text-[var(--text)]"
+            aria-label={`Buyer: ${buyer.trim() || "Payperwear"}`}
+          >
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: "var(--teal)" }}
+            />
+            {buyer.trim() || "Payperwear"}
+          </span>
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving}
+            className="btn-primary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-bold disabled:opacity-60"
+          >
+            {saving ? "Saving…" : "Save check"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void downloadPdf()}
+            className="btn-secondary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold"
+          >
+            Download report (PDF)
+          </button>
+        </div>
+      </div>
+      <main className="mx-auto w-full max-w-3xl flex-1 px-3 pb-28 sm:px-4 md:max-w-6xl md:px-6 md:pb-10">
+        {view === "check" ? (
+        <>
+        {/* Dashboard — welcome, real saved-check statistics, recent checks.
+            On phones it belongs to step 1 of the wizard; on desktop it
+            always heads the checker. */}
+        <div className={`no-print mt-5 ${stepCls(1)}`}>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0">
+              <h2 className="font-display text-2xl font-bold text-[var(--text)]">
+                Check a shipment
+              </h2>
+              <p className="mt-1 max-w-2xl text-[15px] text-[var(--dim)]">
+                Type the dummy (booking) figures and the final packing list
+                figures — or upload the factory file. The check runs as you
+                type, and your typing is autosaved on this device.
+              </p>
+            </div>
             <button
               type="button"
               onClick={handleNew}
-              className="btn-secondary min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold"
+              className="btn-teal flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-[15px] font-bold"
             >
+              <Plus size={18} aria-hidden="true" />
               New check
             </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={saving}
-              className="btn-primary hidden min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-bold disabled:opacity-60 sm:inline-block"
-            >
-              {saving ? "Saving…" : "Save check"}
-            </button>
-            <button
-              type="button"
-              onClick={() => void downloadPdf()}
-              className="btn-secondary hidden min-h-[44px] whitespace-nowrap rounded-[10px] px-3 py-2 text-sm font-semibold sm:inline-block"
-            >
-              Download report (PDF)
-            </button>
           </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
+            {(
+              [
+                { label: "Total checks", value: dashStats.total, Icon: ClipboardList, ink: "var(--accent)", tint: "var(--accent-tint)" },
+                { label: "OK to proceed", value: dashStats.ok, Icon: CheckCircle2, ink: "var(--ok)", tint: "var(--ok-bg)" },
+                { label: "Amend booking", value: dashStats.amend, Icon: PencilLine, ink: "var(--warn-ink)", tint: "var(--warn-bg)" },
+                { label: "On hold", value: dashStats.hold, Icon: OctagonAlert, ink: "var(--danger)", tint: "var(--danger-bg)" },
+                { label: "Factories checked", value: dashStats.factories, Icon: Building2, ink: "var(--teal)", tint: "var(--teal-tint)" },
+              ] as const
+            ).map(({ label, value, Icon, ink, tint }) => (
+              <div
+                key={label}
+                className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3.5 shadow-[var(--shadow)]"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg"
+                  style={{ backgroundColor: tint, color: ink }}
+                >
+                  <Icon size={17} />
+                </span>
+                <p className="num mt-2.5 text-[22px] font-bold leading-none text-[var(--text)]">
+                  {history.isPending ? "—" : value}
+                </p>
+                <p className="mt-1 text-[13px] font-medium text-[var(--dim)]">
+                  {label}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          <section
+            aria-label="Recent checks"
+            className="mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)] sm:p-5"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-display text-base font-bold text-[var(--text)]">
+                Recent checks
+              </h3>
+              <button
+                type="button"
+                onClick={() => setView("history")}
+                className="min-h-[44px] rounded-lg px-2 py-1 text-sm font-semibold text-[var(--accent)]"
+              >
+                View all
+              </button>
+            </div>
+            {history.isPending ? (
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                Loading saved checks…
+              </p>
+            ) : history.error ? (
+              <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>
+                Could not load your saved checks. Please reload the page.
+              </p>
+            ) : recentChecks.length === 0 ? (
+              <div className="mt-2 flex flex-col items-start gap-2 py-2">
+                <span
+                  aria-hidden="true"
+                  className="flex h-10 w-10 items-center justify-center rounded-[10px] text-[var(--accent)]"
+                  style={{ backgroundColor: "var(--accent-tint)" }}
+                >
+                  <ClipboardList size={19} />
+                </span>
+                <p className="text-[15px] font-semibold text-[var(--text)]">
+                  No saved checks yet
+                </p>
+                <p className="max-w-md text-sm text-[var(--dim)]">
+                  Finish a check below and tap “Save this check” — it will
+                  appear here and in My checks.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => goStep(1)}
+                  className="btn-primary mt-1 min-h-[44px] rounded-[10px] px-4 py-2 text-sm font-bold"
+                >
+                  Start a check
+                </button>
+              </div>
+            ) : (
+              <ul className="mt-1 divide-y divide-[var(--hairline)]">
+                {recentChecks.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => loadMutation.mutate(item.id)}
+                      aria-label={`Open check for PO ${item.poNumber}`}
+                      className="flex min-h-[52px] w-full items-center gap-3 rounded-lg px-1 py-2 text-left"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--accent)]"
+                        style={{ backgroundColor: "var(--accent-tint)" }}
+                      >
+                        <FileText size={17} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[15px] font-semibold text-[var(--text)]">
+                          PO {item.poNumber}
+                          {item.factory ? (
+                            <span className="font-normal text-[var(--dim)]">
+                              {" "}· {item.factory}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="block text-[13px] text-[var(--dim)]">
+                          {new Date(item.createdAt).toLocaleDateString("en-GB", {
+                            day: "numeric",
+                            month: "short",
+                            year: "numeric",
+                          })}
+                          {" "}· {statusLabel(item.status)}
+                          {item.version > 1 ? ` · v${item.version}` : ""}
+                        </span>
+                      </span>
+                      {verdictBadge(item)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         </div>
-      </header>
-      <main className="mx-auto w-full max-w-3xl px-3 pb-28 sm:px-4 md:max-w-6xl md:pb-10">
-        {view === "check" ? (
-        <>
-        <p className="no-print mt-5 hidden max-w-2xl text-[15px] text-[var(--dim)] md:block">
-          Type the dummy (booking) figures and the final packing list figures.
-          The check runs as you type — no button to press. Your typing is
-          autosaved on this device.
-        </p>
         <div className="no-print mt-4 md:hidden">
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm font-semibold text-[var(--accent)]">
@@ -4301,8 +4588,264 @@ export function App() {
           </div>
         </div>
 
+
+        </>
+        ) : null}
+
+        {/* History — its own view, opened from the header */}
+        {view === "history" ? (
+        <>
+        <button
+          type="button"
+          onClick={() => setView("check")}
+          className="btn-secondary no-print mt-5 min-h-11 rounded-[10px] px-4 py-2 text-base font-semibold"
+        >
+          ← Back to check
+        </button>
+        <section className="no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)]">
+          <h2 className="font-display text-lg font-bold text-[var(--text)]">
+            My checks
+          </h2>
+          <p className="text-sm text-[var(--dim)]">পূর্বের চেকসমূহ</p>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            Past checks stay here after refresh. Tap one to open it again, and
+            set its status as the shipment moves.
+          </p>
+          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+            <div className="w-full sm:min-w-40 sm:flex-1">
+              <label htmlFor="history-search" className="sr-only">
+                Search history by PO or factory
+              </label>
+              <input
+                id="history-search"
+                type="search"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Search PO or factory…"
+                className={textInputCls}
+              />
+            </div>
+            <div className="w-full sm:w-auto">
+              <label htmlFor="history-verdict-filter" className="sr-only">
+                Filter history by verdict
+              </label>
+              <select
+                id="history-verdict-filter"
+                value={historyVerdict}
+                onChange={(e) => setHistoryVerdict(e.target.value)}
+                className={textInputCls}
+              >
+                <option value="all">All verdicts</option>
+                <option value="ok">OK to proceed</option>
+                <option value="tolerance">Within tolerance</option>
+                <option value="amend">Amend booking</option>
+                <option value="hold">Hold</option>
+                <option value="incomplete">Incomplete</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={() => void exportHistoryExcel()}
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
+            >
+              Export to Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => void exportWeeklySummary()}
+              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
+            >
+              Weekly summary (Excel)
+            </button>
+          </div>
+          {exportMsg ? (
+            <p className="mt-2 text-sm text-[var(--dim)]">{exportMsg}</p>
+          ) : null}
+          {history.isPending ? (
+            <p className="mt-3 text-base text-[var(--dim)]">Loading history…</p>
+          ) : history.error ? (
+            <p className="mt-3 text-base" style={{ color: "var(--danger)" }}>
+              Could not load history. Please reload the page.
+            </p>
+          ) : (history.data?.checks.length ?? 0) === 0 ? (
+            <div className="mt-3 flex flex-col items-start gap-2 py-2">
+              <span
+                aria-hidden="true"
+                className="flex h-10 w-10 items-center justify-center rounded-[10px] text-[var(--accent)]"
+                style={{ backgroundColor: "var(--accent-tint)" }}
+              >
+                <ClipboardList size={19} />
+              </span>
+              <p className="text-[15px] font-semibold text-[var(--text)]">
+                No saved checks yet
+              </p>
+              <p className="max-w-md text-sm text-[var(--dim)]">
+                Saved checks will appear here. Finish a check and tap “Save
+                this check” to keep it.
+              </p>
+              <button
+                type="button"
+                onClick={handleNew}
+                className="btn-teal mt-1 flex min-h-[44px] items-center gap-2 rounded-[10px] px-4 py-2 text-sm font-bold"
+              >
+                <Plus size={17} aria-hidden="true" />
+                New check
+              </button>
+            </div>
+          ) : filteredHistory.length === 0 ? (
+            <div className="mt-3 flex flex-col items-start gap-2 py-2">
+              <span
+                aria-hidden="true"
+                className="flex h-10 w-10 items-center justify-center rounded-[10px] text-[var(--accent)]"
+                style={{ backgroundColor: "var(--accent-tint)" }}
+              >
+                <SearchX size={19} />
+              </span>
+              <p className="text-[15px] font-semibold text-[var(--text)]">
+                No saved checks match your search or filter
+              </p>
+              <p className="max-w-md text-sm text-[var(--dim)]">
+                Try a different PO number or factory, or clear the filter to
+                see every saved check.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setHistorySearch("");
+                  setHistoryVerdict("all");
+                }}
+                className="btn-secondary mt-1 min-h-[44px] rounded-[10px] px-4 py-2 text-sm font-semibold"
+              >
+                Clear search and filter
+              </button>
+            </div>
+          ) : (
+            <ul className="mt-3 space-y-3">
+              {filteredHistory.map((item: HistoryItem) => (
+                <li
+                  key={item.id}
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--surface-alt)] p-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] text-[var(--accent)]"
+                      style={{ backgroundColor: "var(--accent-tint)" }}
+                    >
+                      <FileText size={18} />
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => loadMutation.mutate(item.id)}
+                      className="min-h-11 min-w-0 flex-1 rounded-lg px-2 py-1 text-left"
+                      aria-label={`Open check for PO ${item.poNumber}`}
+                    >
+                      <span className="block text-base font-bold text-[var(--text)]">
+                        PO {item.poNumber}
+                        {item.factory ? (
+                          <span className="font-normal text-[var(--dim)]">
+                            {" "}· {item.factory}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="block text-sm text-[var(--dim)]">
+                        {new Date(item.createdAt).toLocaleString("en-GB", {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                        {item.version > 1 ? ` · v${item.version}` : ""}
+                        {item.cutOffDate
+                          ? ` · Cut-off ${item.cutOffDate} (${cutOffInfo(item.cutOffDate).text})`
+                          : ""}
+                      </span>
+                    </button>
+                    {verdictBadge(item)}
+                    {item.status === "sent_factory" &&
+                    workingDaysBetween(
+                      item.statusChangedAt ?? item.createdAt,
+                    ) > 2 ? (
+                      <span
+                        className="rounded-full px-2.5 py-1 text-xs font-bold"
+                        style={{
+                          color: "var(--warn-ink)",
+                          backgroundColor: "var(--warn-bg)",
+                          border: "1px solid var(--warn-border)",
+                        }}
+                      >
+                        ⚠ Chase
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-2 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+                    <label
+                      htmlFor={`status-${item.id}`}
+                      className="text-sm font-semibold text-[var(--dim)]"
+                    >
+                      Status
+                    </label>
+                    <select
+                      id={`status-${item.id}`}
+                      value={item.status}
+                      onChange={(e) =>
+                        statusMutation.mutate({
+                          id: item.id,
+                          status: e.target.value as CheckStatus,
+                        })
+                      }
+                      className="min-h-[48px] w-full flex-1 rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-2 py-1 text-base font-semibold text-[var(--text)] sm:min-h-11 sm:text-sm"
+                    >
+                      {STATUS_OPTIONS.map((s) => (
+                        <option key={s.value} value={s.value}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                    {item.status === "sent_factory" &&
+                    workingDaysBetween(
+                      item.statusChangedAt ?? item.createdAt,
+                    ) > 2 ? (
+                      <button
+                        type="button"
+                        onClick={() => setChaseItem(item)}
+                        aria-label={`Write a chase message for PO ${item.poNumber}`}
+                        className="min-h-11 rounded-lg px-2 py-1 text-sm font-bold"
+                        style={{ color: "var(--warn-ink)" }}
+                      >
+                        Chase
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => deleteMutation.mutate(item.id)}
+                      aria-label={`Delete check for PO ${item.poNumber}`}
+                      className="min-h-11 rounded-lg px-2 py-1 text-sm font-semibold text-[var(--danger)]"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        </>
+        ) : null}
+
+        {/* Settings — its own view, opened from the sidebar / nav */}
+        {view === "settings" ? (
+        <>
+        <button
+          type="button"
+          onClick={() => setView("check")}
+          className="btn-secondary no-print mt-5 min-h-11 rounded-[10px] px-4 py-2 text-base font-semibold"
+        >
+          ← Back to check
+        </button>
         {/* Settings (Version 3) */}
-        <section className={`no-print mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(6)}`}>
+        <section className={`no-print mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)]`}>
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             Settings
           </h2>
@@ -4449,242 +4992,6 @@ export function App() {
             <p className="mt-2 text-sm text-[var(--dim)]">{settingsMsg}</p>
           ) : null}
         </section>
-
-        </>
-        ) : null}
-
-        {/* History — its own view, opened from the header */}
-        {view === "history" ? (
-        <>
-        <button
-          type="button"
-          onClick={() => setView("check")}
-          className="btn-secondary no-print mt-5 min-h-11 rounded-[10px] px-4 py-2 text-base font-semibold"
-        >
-          ← Back to check
-        </button>
-        <section className="no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)]">
-          <h2 className="font-display text-lg font-bold text-[var(--text)]">
-            History
-          </h2>
-          <p className="text-sm text-[var(--dim)]">পূর্বের চেকসমূহ</p>
-          <p className="mt-0.5 text-sm text-[var(--dim)]">
-            Past checks stay here after refresh. Tap one to open it again, and
-            set its status as the shipment moves.
-          </p>
-          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-            <div className="w-full sm:min-w-40 sm:flex-1">
-              <label htmlFor="history-search" className="sr-only">
-                Search history by PO or factory
-              </label>
-              <input
-                id="history-search"
-                type="search"
-                value={historySearch}
-                onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder="Search PO or factory…"
-                className={textInputCls}
-              />
-            </div>
-            <div className="w-full sm:w-auto">
-              <label htmlFor="history-verdict-filter" className="sr-only">
-                Filter history by verdict
-              </label>
-              <select
-                id="history-verdict-filter"
-                value={historyVerdict}
-                onChange={(e) => setHistoryVerdict(e.target.value)}
-                className={textInputCls}
-              >
-                <option value="all">All verdicts</option>
-                <option value="ok">OK to proceed</option>
-                <option value="tolerance">Within tolerance</option>
-                <option value="amend">Amend booking</option>
-                <option value="hold">Hold</option>
-                <option value="incomplete">Incomplete</option>
-              </select>
-            </div>
-            <button
-              type="button"
-              onClick={() => void exportHistoryExcel()}
-              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
-            >
-              Export to Excel
-            </button>
-            <button
-              type="button"
-              onClick={() => void exportWeeklySummary()}
-              className="btn-secondary min-h-[52px] w-full rounded-[10px] px-4 py-3 text-base font-semibold sm:w-auto"
-            >
-              Weekly summary (Excel)
-            </button>
-          </div>
-          {exportMsg ? (
-            <p className="mt-2 text-sm text-[var(--dim)]">{exportMsg}</p>
-          ) : null}
-          {history.isPending ? (
-            <p className="mt-3 text-base text-[var(--dim)]">Loading history…</p>
-          ) : history.error ? (
-            <p className="mt-3 text-base" style={{ color: "var(--danger)" }}>
-              Could not load history. Please reload the page.
-            </p>
-          ) : (history.data?.checks.length ?? 0) === 0 ? (
-            <p className="mt-3 text-base text-[var(--dim)]">
-              Saved checks will appear here. Finish a check above and tap
-              “Save this check”.
-            </p>
-          ) : filteredHistory.length === 0 ? (
-            <p className="mt-3 text-base text-[var(--dim)]">
-              No saved checks match your search or filter.
-            </p>
-          ) : (
-            <ul className="mt-3 space-y-3">
-              {filteredHistory.map((item: HistoryItem) => (
-                <li
-                  key={item.id}
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--surface-alt)] p-3"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] text-[var(--accent)]"
-                      style={{ backgroundColor: "var(--accent-tint)" }}
-                    >
-                      <svg
-                        width="18"
-                        height="18"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                        <path d="M14 2v6h6" />
-                        <path d="M9 13h6" />
-                        <path d="M9 17h6" />
-                      </svg>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => loadMutation.mutate(item.id)}
-                      className="min-h-11 min-w-0 flex-1 rounded-lg px-2 py-1 text-left"
-                      aria-label={`Open check for PO ${item.poNumber}`}
-                    >
-                      <span className="block text-base font-bold text-[var(--text)]">
-                        PO {item.poNumber}
-                        {item.factory ? (
-                          <span className="font-normal text-[var(--dim)]">
-                            {" "}· {item.factory}
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="block text-sm text-[var(--dim)]">
-                        {new Date(item.createdAt).toLocaleString("en-GB", {
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                        {item.version > 1 ? ` · v${item.version}` : ""}
-                        {item.cutOffDate
-                          ? ` · Cut-off ${item.cutOffDate} (${cutOffInfo(item.cutOffDate).text})`
-                          : ""}
-                      </span>
-                    </button>
-                    <span
-                      className="rounded-full px-2.5 py-1 text-xs font-bold"
-                      style={{
-                        color:
-                          item.verdict === "ok"
-                            ? "var(--ok)"
-                            : item.verdict === "tolerance"
-                              ? "var(--warn-ink)"
-                              : item.verdict === "incomplete"
-                                ? "var(--dim)"
-                                : "var(--danger)",
-                        backgroundColor:
-                          item.verdict === "ok"
-                            ? "var(--ok-bg)"
-                            : item.verdict === "tolerance"
-                              ? "var(--warn-bg)"
-                              : item.verdict === "incomplete"
-                                ? "var(--surface-alt)"
-                                : "var(--danger-bg)",
-                      }}
-                    >
-                      {VERDICT_BADGES[item.verdict]}
-                    </span>
-                    {item.status === "sent_factory" &&
-                    workingDaysBetween(
-                      item.statusChangedAt ?? item.createdAt,
-                    ) > 2 ? (
-                      <span
-                        className="rounded-full px-2.5 py-1 text-xs font-bold"
-                        style={{
-                          color: "var(--warn-ink)",
-                          backgroundColor: "var(--warn-bg)",
-                          border: "1px solid var(--warn-border)",
-                        }}
-                      >
-                        ⚠ Chase
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="mt-2 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
-                    <label
-                      htmlFor={`status-${item.id}`}
-                      className="text-sm font-semibold text-[var(--dim)]"
-                    >
-                      Status
-                    </label>
-                    <select
-                      id={`status-${item.id}`}
-                      value={item.status}
-                      onChange={(e) =>
-                        statusMutation.mutate({
-                          id: item.id,
-                          status: e.target.value as CheckStatus,
-                        })
-                      }
-                      className="min-h-[48px] w-full flex-1 rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-2 py-1 text-base font-semibold text-[var(--text)] sm:min-h-11 sm:text-sm"
-                    >
-                      {STATUS_OPTIONS.map((s) => (
-                        <option key={s.value} value={s.value}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-                    {item.status === "sent_factory" &&
-                    workingDaysBetween(
-                      item.statusChangedAt ?? item.createdAt,
-                    ) > 2 ? (
-                      <button
-                        type="button"
-                        onClick={() => setChaseItem(item)}
-                        aria-label={`Write a chase message for PO ${item.poNumber}`}
-                        className="min-h-11 rounded-lg px-2 py-1 text-sm font-bold"
-                        style={{ color: "var(--warn-ink)" }}
-                      >
-                        Chase
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => deleteMutation.mutate(item.id)}
-                      aria-label={`Delete check for PO ${item.poNumber}`}
-                      className="min-h-11 rounded-lg px-2 py-1 text-sm font-semibold text-[var(--danger)]"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
         </>
         ) : null}
 
@@ -4728,11 +5035,12 @@ export function App() {
         </>
         ) : null}
       </main>
+      </div>
 
       {/* Sticky phone wizard bar */}
       <div className="no-print fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border)] bg-[var(--surface)] px-3 pb-[env(safe-area-inset-bottom)] pt-2 shadow-[var(--shadow)] md:hidden">
         <div className="mx-auto flex max-w-3xl gap-2">
-          {view === "history" ? (
+          {view !== "check" ? (
             <button
               type="button"
               onClick={() => setView("check")}

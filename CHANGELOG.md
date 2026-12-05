@@ -5,6 +5,11 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Complete visual redesign: a calmer professional look (light grey
+  background, white cards, navy and teal), a sidebar on desktop with a
+  dashboard showing real statistics from saved checks, History renamed
+  "My checks", Settings on its own screen, and proper empty states.
+  No calculation, check, draft or saved data changed.
 - Fixed carton ranges reading "could not be read" on the Ibrahim and
   Mahdeen factory files: the file reader was trusting each cell's
   formatted text, which can be unreadable for formula cells in a
