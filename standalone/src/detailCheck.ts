@@ -79,7 +79,14 @@ export interface DetailLine {
   text: string;
 }
 
+// Saved factory layouts carry a version. Layouts saved before the
+// current version are re-detected from the uploaded file once
+// (including the C/E range columns) and re-saved — a stale layout
+// never supplies the range columns for a new upload.
+export const LAYOUT_VERSION = 2;
+
 export interface FactoryLayout {
+  version: number;
   sheetName: string;
   headerRow: number;
   colourCol: number;
@@ -132,6 +139,34 @@ export interface DetailResult {
   summaryText: string;
   layout: FactoryLayout | null;
   correctionParagraph: string | null;
+  // Parser diagnostics for the confirm dialog: which header row and
+  // columns the parser used, how many detail rows it read, and how
+  // many of them carry numeric CTN NO from/to values. Present on every
+  // recognised result so a wrong parse can be diagnosed from the
+  // dialog alone.
+  debug: ParserDebug | null;
+}
+
+export interface ParserDebug {
+  headerRow: number; // 1-based, as printed in the file
+  fromCol: string; // column letter, "—" when not found
+  toCol: string;
+  qtyCol: string;
+  detailRows: number;
+  numericRangeRows: number;
+  text: string;
+}
+
+function colLetter(idx: number): string {
+  if (idx < 0) return "—";
+  let s = "";
+  let n = idx + 1;
+  while (n > 0) {
+    const m = (n - 1) % 26;
+    s = String.fromCharCode(65 + m) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
 }
 
 const SIZE_NAMES = new Set([
@@ -233,6 +268,7 @@ function detectLayout(aoa: string[][], sheetName: string): FactoryLayout | null 
     }
     if (colourCol < 0) continue;
     const layout: FactoryLayout = {
+      version: LAYOUT_VERSION,
       sheetName,
       headerRow: r,
       colourCol,
@@ -357,10 +393,19 @@ function detectLayout(aoa: string[][], sheetName: string): FactoryLayout | null 
 
 // Layouts saved by earlier builds may lack the newest fields; fill any
 // missing column index with -1 so nothing reads an undefined column.
+// The range columns are also repaired with the same inferences
+// detectLayout makes (CTN QTY is the unlabelled column before the
+// first size column; CTN NO "to" is the column just before CTN QTY),
+// so a layout saved before those inferences existed still yields its
+// C/E columns instead of silently losing every carton range.
 function normalizeLayout(lay: FactoryLayout): FactoryLayout {
   const num = (v: unknown): number =>
     typeof v === "number" && Number.isFinite(v) ? v : -1;
-  return {
+  const out: FactoryLayout = {
+    version:
+      typeof lay.version === "number" && Number.isFinite(lay.version)
+        ? lay.version
+        : 0,
     sheetName: typeof lay.sheetName === "string" ? lay.sheetName : "",
     headerRow:
       typeof lay.headerRow === "number" && Number.isFinite(lay.headerRow)
@@ -384,6 +429,26 @@ function normalizeLayout(lay: FactoryLayout): FactoryLayout {
     netTotalCol: num(lay.netTotalCol),
     grossTotalCol: num(lay.grossTotalCol),
   };
+  if (out.cartonQtyCol < 0 && out.fromCol >= 0) {
+    const sizeIdx = Object.values(out.sizeCols);
+    if (sizeIdx.length > 0) {
+      const firstSize = Math.min(...sizeIdx);
+      if (firstSize - 1 > out.fromCol) {
+        out.cartonQtyCol = firstSize - 1;
+        if (out.toCol < 0 && out.cartonQtyCol - 1 > out.fromCol) {
+          out.toCol = out.cartonQtyCol - 1;
+        }
+      }
+    }
+  }
+  if (
+    out.toCol < 0 &&
+    out.fromCol >= 0 &&
+    out.cartonQtyCol > out.fromCol + 1
+  ) {
+    out.toCol = out.cartonQtyCol - 1;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -928,22 +993,23 @@ function isDateFormat(fmt: string | undefined): boolean {
 
 // Convert one worksheet to the string grid the checker works on.
 //
-// The grid text comes from sheet_to_json with raw:false — each cell's
-// FORMATTED text. For formula cells that text is produced by the
-// formatter from the cached result, and in some browsers / file
-// writers it comes back missing or garbled for exactly the formula
-// cells (a factory-original .xlsx stores CTN NO from/to as formulas),
-// while the cached numeric value itself is present in the cell. The
-// totals survive that through the size×qty fallback, but the carton
-// ranges — built only from the stated from/to values, never derived —
-// were lost, and the ranges line reported "could not be read".
+// Numeric cells are ALWAYS taken from the cell's cached value
+// (cell.v) — the value the file itself stored — never from the
+// formatted text and never by evaluating a formula. Factory-original
+// .xlsx files store the CTN NO from/to cells as formulas (plain,
+// shared, even mistyped ones like "=E65+E649"); each such cell still
+// carries its own cached <v>, and that cached value is the file's
+// stated number. Formatted text is a display rendering of that value
+// and can come back missing, rounded or garbled in some browsers /
+// file writers for exactly those formula cells, which silently lost
+// the carton ranges while the totals survived through other columns.
+// Cells holding formulas are never skipped: a formula cell with a
+// cached numeric value reads as that number.
 //
-// So every numeric cell whose formatted text does not parse back to a
-// number is repaired from its CACHED value (cell.v): the value the
-// file itself stored for the formula. Date-formatted cells keep their
-// formatted text (their value is a serial number, not a figure), and
-// error cells are restored afterwards by the caller-visible loop in
-// readDetailFile (kept here so the document scan can see #REF! etc.).
+// Date-formatted cells are the one exception: their value is a serial
+// number, not a figure, so they keep their formatted text ("07.03.2023").
+// Error cells are restored in the loop below so the document scan can
+// see #REF! etc.
 export function sheetToGrid(
   XLSX: typeof import("xlsx"),
   sheet: import("xlsx").WorkSheet,
@@ -977,12 +1043,17 @@ export function sheetToGrid(
       Number.isFinite(cell.v) &&
       !isDateFormat(cell.z)
     ) {
-      // The formatted text is authoritative when it parses as a number
-      // (or reads as a date); only an unreadable cell (blank, formula
-      // text, garbled format) is repaired from the cached value.
+      // The cached value is authoritative for every numeric cell —
+      // including formula cells (plain or shared) — because it is the
+      // number the file itself states. A date-shaped formatted text is
+      // still kept for the rare numeric cell whose format is not
+      // flagged as a date format. The value is rounded to 10 decimal
+      // places so a stored sum's binary floating-point noise
+      // (14246.100000000002) reads as the figure the file states
+      // (14246.1) — the same number its formatted text showed.
       const current = (row[c] ?? "").trim();
-      if (parseCellNum(current) == null && !DATE_TEXT_RE.test(current)) {
-        row[c] = String(cell.v);
+      if (!DATE_TEXT_RE.test(current)) {
+        row[c] = String(Math.round(cell.v * 1e10) / 1e10);
       }
     }
   }
@@ -1039,6 +1110,7 @@ export async function readDetailFile(
     summaryText: "",
     layout: null,
     correctionParagraph: null,
+    debug: null,
   };
 
   // Pick the packing-list sheet: the one titled "FINAL PACKING LIST"
@@ -1050,12 +1122,29 @@ export async function readDetailFile(
   const trySheet = (name: string, forced: FactoryLayout | null): boolean => {
     const aoa = sheets.get(name);
     if (!aoa) return false;
-    const lay = forced ? normalizeLayout(forced) : detectLayout(aoa, name);
-    if (!lay) return false;
-    if (parseDetailRows(aoa, lay).rowCount === 0) return false;
-    packingName = name;
-    layout = lay;
-    return true;
+    // The layout is detected from THIS uploaded file on every upload —
+    // the carton ranges (and every other figure) are computed from the
+    // file in hand, never from a saved layout's columns. A saved
+    // layout only nominates its sheet and serves as a fallback when
+    // this file's header cannot be detected; a layout saved before
+    // layout versioning (an older version number, or none) is not used
+    // at all — it is re-detected here and the fresh layout is what the
+    // caller re-saves.
+    const fresh = detectLayout(aoa, name);
+    if (fresh && parseDetailRows(aoa, fresh).rowCount > 0) {
+      packingName = name;
+      layout = fresh;
+      return true;
+    }
+    if (forced && (forced.version ?? 0) >= LAYOUT_VERSION) {
+      const lay = normalizeLayout(forced);
+      if (parseDetailRows(aoa, lay).rowCount > 0) {
+        packingName = name;
+        layout = lay;
+        return true;
+      }
+    }
+    return false;
   };
   for (const name of wb.SheetNames) {
     const aoa = sheets.get(name);
@@ -2004,6 +2093,24 @@ export async function readDetailFile(
         ].join("\n")
       : null;
 
+  // Parser diagnostics for the confirm dialog: the header row and the
+  // columns this parse actually used, the detail rows read, and how
+  // many of them carry numeric CTN NO from/to values.
+  const numericRangeRows = allRows.filter(
+    (r) =>
+      r.cartons != null && r.cartons > 0 && r.fileFrom != null && r.fileTo != null,
+  ).length;
+  const debug: ParserDebug = {
+    headerRow: lay.headerRow + 1,
+    fromCol: colLetter(lay.fromCol),
+    toCol: colLetter(lay.toCol),
+    qtyCol: colLetter(lay.cartonQtyCol),
+    detailRows: parsed.rowCount,
+    numericRangeRows,
+    text: "",
+  };
+  debug.text = `Parser: header row ${debug.headerRow} · range cols ${debug.fromCol}/${debug.toCol} · qty col ${debug.qtyCol} · detail rows ${debug.detailRows} · rows with numeric C/E ${debug.numericRangeRows}`;
+
   return {
     recognised: true,
     lines,
@@ -2030,6 +2137,7 @@ export async function readDetailFile(
     summaryText,
     layout: lay,
     correctionParagraph,
+    debug,
   };
 }
 
