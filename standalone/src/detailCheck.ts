@@ -818,14 +818,35 @@ interface MeasurementScan {
 }
 
 function scanMeasurements(aoa: string[][], lay: FactoryLayout): MeasurementScan {
-  let rowCount = 0;
-  let calc = 0;
-  let cbmColGuess = -1;
-  let firstRow = -1;
+  // The recompute is scoped STRICTLY to this sheet's own measurement
+  // block (v5.1): the block starts at its header row — the row that
+  // mentions the measurements ("CARTON MEAS :", "CTN MESURNMENT") and
+  // names the block's CTN and CBM columns — and ends at the block's own
+  // "TOTAL =" row. Dimension rows anywhere else in the sheet never
+  // enter the sum, and the stated total is read from the block's TOTAL
+  // row at the block's own CBM column. (The earlier whole-sheet scan
+  // could pick up rows outside the block and read the total from a
+  // guessed column, which produced wrong per-style CBM values on
+  // multi-style files.) Sheets without a measurement header keep the
+  // legacy whole-sheet scan below as a fallback.
+  let blockHeader = -1;
+  let blockCtnCol = -1;
+  let blockCbmCol = -1;
   for (let r = lay.headerRow + 1; r < aoa.length; r++) {
-    const row = aoa[r] ?? [];
-    let dim: { l: number; w: number; h: number; col: number; cm: boolean } | null =
-      null;
+    const cells = (aoa[r] ?? []).map((c) => (c ?? "").trim());
+    if (!cells.some((c) => /meas/i.test(c))) continue;
+    blockHeader = r;
+    for (let c = 0; c < cells.length; c++) {
+      const t = cells[c] ?? "";
+      if (blockCbmCol < 0 && /^cbm\b/i.test(t)) blockCbmCol = c;
+      if (blockCtnCol < 0 && /^ctn(\s*qty)?$/i.test(t)) blockCtnCol = c;
+    }
+    break;
+  }
+
+  const dimOf = (
+    row: string[],
+  ): { l: number; w: number; h: number; col: number; cm: boolean } | null => {
     for (let c = 0; c < row.length; c++) {
       const t = (row[c] ?? "").trim();
       const m = t.match(DIM_RE);
@@ -835,41 +856,103 @@ function scanMeasurements(aoa: string[][], lay: FactoryLayout): MeasurementScan 
           Number(m[2]),
           Number(m[3]),
         ];
-        dim = {
+        return {
           l: vals[0],
           w: vals[1],
           h: vals[2],
           col: c,
           cm: /cm/i.test(t) || vals.some((v) => v > 5),
         };
+      }
+    }
+    return null;
+  };
+  const cartonsOf = (
+    row: string[],
+    dimCol: number,
+    preferredCol: number,
+  ): { cartons: number; col: number } | null => {
+    const at = numAt(row, preferredCol);
+    if (at != null) return { cartons: at, col: preferredCol };
+    for (let c = dimCol + 1; c < row.length; c++) {
+      const v = numAt(row, c);
+      if (v != null) return { cartons: v, col: c };
+    }
+    return null;
+  };
+
+  if (blockHeader >= 0) {
+    let rowCount = 0;
+    let calc = 0;
+    let cbmColGuess = blockCbmCol;
+    let statedTotal: number | null = null;
+    for (let r = blockHeader + 1; r < aoa.length; r++) {
+      const row = aoa[r] ?? [];
+      const cells = row.map((c) => (c ?? "").trim());
+      const isTotalRow =
+        cells.some((c) => /^total\s*=?$/i.test(c)) &&
+        !cells.some((c) => DIM_RE.test(c));
+      if (isTotalRow) {
+        // The block's own TOTAL row: read the stated CBM at the
+        // block's CBM column (falling back to the guessed per-size CBM
+        // column, then the layout's CBM column).
+        if (blockCbmCol >= 0) statedTotal = numAt(row, blockCbmCol);
+        if (statedTotal == null && cbmColGuess >= 0) {
+          statedTotal = numAt(row, cbmColGuess);
+        }
+        if (statedTotal == null && lay.cbmCol >= 0) {
+          statedTotal = numAt(row, lay.cbmCol);
+        }
         break;
       }
-    }
-    if (!dim) continue;
-    let cartons = numAt(row, lay.cartonQtyCol);
-    let cartonsCol = lay.cartonQtyCol;
-    if (cartons == null) {
-      for (let c = dim.col + 1; c < row.length; c++) {
-        const v = numAt(row, c);
-        if (v != null) {
-          cartons = v;
-          cartonsCol = c;
-          break;
+      const dim = dimOf(row);
+      if (!dim) continue;
+      const found = cartonsOf(
+        row,
+        dim.col,
+        blockCtnCol >= 0 ? blockCtnCol : lay.cartonQtyCol,
+      );
+      if (!found || found.cartons <= 0) continue;
+      // The CBM-per-size column, when the header did not name one, is
+      // the next numeric cell after the cartons cell.
+      if (blockCbmCol < 0) {
+        for (let c = found.col + 1; c < row.length; c++) {
+          if (numAt(row, c) != null) {
+            cbmColGuess = c;
+            break;
+          }
         }
       }
+      const f = dim.cm ? 0.01 : 1;
+      calc += dim.l * f * (dim.w * f) * (dim.h * f) * found.cartons;
+      rowCount++;
     }
-    if (cartons == null || cartons <= 0) continue;
+    return { rowCount, calc, statedTotal };
+  }
+
+  // Fallback (no measurement header row in this sheet): the legacy
+  // whole-sheet scan — every dimension row below the detail header,
+  // stated total from the first "total" row after the first
+  // measurement row.
+  let rowCount = 0;
+  let calc = 0;
+  let cbmColGuess = -1;
+  let firstRow = -1;
+  for (let r = lay.headerRow + 1; r < aoa.length; r++) {
+    const row = aoa[r] ?? [];
+    const dim = dimOf(row);
+    if (!dim) continue;
+    const found = cartonsOf(row, dim.col, lay.cartonQtyCol);
+    if (!found || found.cartons <= 0) continue;
     if (firstRow < 0) firstRow = r;
-    // The CBM-per-size column, when present, is the next numeric cell
-    // after the cartons cell; remember it to read the block's total row.
-    for (let c = cartonsCol + 1; c < row.length; c++) {
+    for (let c = found.col + 1; c < row.length; c++) {
       if (numAt(row, c) != null) {
         cbmColGuess = c;
         break;
       }
     }
     const f = dim.cm ? 0.01 : 1;
-    calc += dim.l * f * (dim.w * f) * (dim.h * f) * cartons;
+    calc += dim.l * f * (dim.w * f) * (dim.h * f) * found.cartons;
     rowCount++;
   }
   let statedTotal: number | null = null;
