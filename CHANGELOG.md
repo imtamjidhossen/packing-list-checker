@@ -5,6 +5,15 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Small fixes (Build 2026-12-05 · v5.1): the paste box now understands
+  bare "Net:" and "Gross:" labels; a compact sticky verdict bar appears
+  on desktop when the verdict card scrolls away; a buyer's saved
+  tolerance now shows immediately on new, sample and reopened checks;
+  batch checking no longer fails because of the open check's state;
+  per-style CBM is recomputed from each sheet's own measurement block;
+  upload confirm dialogs open with a "Check these numbers" strip;
+  History explains the browser-storage backup flow; phone Step 1 was
+  compacted so the form starts in the first screen.
 - Final polish (Build 2026-12-05 · v5 polish): Hold-safe drafts (a held
   shipment's letters never promise handover), air shipments worded as
   air with their own freight section, cut-off Holds with Chase badges

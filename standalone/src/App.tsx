@@ -130,7 +130,7 @@ const FIELD_DEFS: FieldDef[] = [
     decimals: 2,
     dummyField: "dummyNetWeight",
     finalField: "finalNetWeight",
-    aliases: ["netweight", "netwt", "netweightkg", "nweight", "totalnetweight", "nettweight", "nwt"],
+    aliases: ["netweight", "netwt", "netweightkg", "nweight", "totalnetweight", "nettweight", "nwt", "net", "nw", "nett"],
   },
   {
     key: "grossWeight",
@@ -140,7 +140,7 @@ const FIELD_DEFS: FieldDef[] = [
     decimals: 2,
     dummyField: "dummyGrossWeight",
     finalField: "finalGrossWeight",
-    aliases: ["grossweight", "grosswt", "grossweightkg", "gweight", "totalgrossweight", "gwt"],
+    aliases: ["grossweight", "grosswt", "grossweightkg", "gweight", "totalgrossweight", "gwt", "gross", "gw"],
   },
 ];
 
@@ -231,7 +231,7 @@ const WIZARD_STEPS = [
 const SAVE_TIMEOUT_MS = 15000;
 // Build stamp shown in the footer — update this text on every build so
 // the deployed build can be identified from the page itself.
-const BUILD_STAMP = "Build 2026-12-05 · v5 polish";
+const BUILD_STAMP = "Build 2026-12-05 · v5.1";
 
 type ThemeChoice = "light" | "dark" | "system";
 
@@ -483,9 +483,19 @@ function parsePastedText(text: string): ParsedFigures {
   // Split pasted email/WhatsApp text into "label: value" pairs. Separators
   // seen in the wild: colon, tab, comma, equals, or two+ spaces.
   const rows: string[][] = [];
+  // A single pasted line can carry several figures separated by " / "
+  // ("Ship qty: 86,450 / Cartons: 1,002 / Net: 14,875.40 / Gross:
+  // 16,395.80") — split those into segments first, so each segment is
+  // read as its own "label: value" pair. Slashes without surrounding
+  // spaces (dates, invoice numbers) are never split.
+  const segments: string[] = [];
   for (const line of text.split(/\r?\n/)) {
-    const t = line.trim();
-    if (t === "") continue;
+    for (const seg of line.split(/\s+\/\s+/)) {
+      const s = seg.trim();
+      if (s !== "") segments.push(s);
+    }
+  }
+  for (const t of segments) {
     // "Label: value" / "Label = value" / tab-separated. The value keeps its
     // thousands commas — parseNum strips them later.
     const m = t.match(/^(.*?)\s*[:=\t]\s*(.+)$/);
@@ -518,6 +528,11 @@ function parsePastedText(text: string): ParsedFigures {
     { key: "orderQty", re: new RegExp(`order\\s*(?:qty|quantity)\\s*[:=]?\\s*${NUM}`, "i") },
     { key: "netWeight", re: new RegExp(`net\\s*(?:weight|wt)\\.?\\s*[:=]?\\s*${NUM}`, "i") },
     { key: "grossWeight", re: new RegExp(`gross\\s*(?:weight|wt)\\.?\\s*[:=]?\\s*${NUM}`, "i") },
+    // Bare labels, as factories often write them: "Net: 14,875.40",
+    // "Nett: …", "Gross: 16,395.80". The colon is required so a bare
+    // word in prose never becomes a figure.
+    { key: "netWeight", re: new RegExp(`\\bnett?\\s*[:=]\\s*${NUM}`, "i") },
+    { key: "grossWeight", re: new RegExp(`\\bgross\\s*[:=]\\s*${NUM}`, "i") },
     { key: "shipQty", re: new RegExp(`ship\\s*(?:qty|quantity)?\\s*[:=]?\\s*${NUM}`, "i") },
     { key: "cartons", re: new RegExp(`(?:cartons?|ctns?)\\s*[:=]?\\s*${NUM}`, "i") },
     { key: "cbm", re: new RegExp(`cbm\\s*[:=]?\\s*${NUM}`, "i") },
@@ -1187,6 +1202,70 @@ function ModalShell({
   );
 }
 
+// v5.1 Fix 6: the "Check these numbers" strip at the top of every
+// upload confirm dialog — the five figures about to be filled, large
+// enough to verify against the factory's own message in seconds,
+// before the grouped detail below. Multi-style files also show the
+// style count next to the heading (the Ship qty shown is the total).
+function KeyNumbersStrip({
+  shipQty,
+  cartons,
+  cbm,
+  netWeight,
+  grossWeight,
+  styleCount,
+  wide,
+}: {
+  shipQty: number | null;
+  cartons: number | null;
+  cbm: number | null;
+  netWeight: number | null;
+  grossWeight: number | null;
+  styleCount?: number;
+  // The multi-style dialog is wide enough for one row of five on
+  // desktop; the narrower dialogs keep three columns so a value like
+  // 14,875.40 is never truncated.
+  wide?: boolean;
+}) {
+  const cells: { label: string; value: string }[] = [
+    { label: "Ship qty", value: shipQty != null ? fmtVal(shipQty, 0) : "Not found" },
+    { label: "Cartons", value: cartons != null ? fmtVal(cartons, 0) : "Not found" },
+    { label: "CBM", value: cbm != null ? fmtVal(cbm, 2) : "Not found" },
+    { label: "Net", value: netWeight != null ? fmtVal(netWeight, 2) : "Not found" },
+    { label: "Gross", value: grossWeight != null ? fmtVal(grossWeight, 2) : "Not found" },
+  ];
+  return (
+    <div
+      className="mt-3 rounded-[var(--radius)] border px-3.5 py-3"
+      style={{ borderColor: "var(--accent)", backgroundColor: "var(--accent-tint)" }}
+      aria-label="Check these numbers"
+    >
+      <p className="flex flex-wrap items-baseline gap-x-2 text-base font-extrabold text-[var(--text)]">
+        Check these numbers
+        {styleCount != null && styleCount > 0 ? (
+          <span className="text-sm font-bold text-[var(--accent)]">
+            {styleCount} style{styleCount === 1 ? "" : "s"}
+          </span>
+        ) : null}
+      </p>
+      <div
+        className={`mt-2 grid grid-cols-3 gap-x-3 gap-y-2 ${wide ? "sm:grid-cols-5" : ""}`}
+      >
+        {cells.map((c) => (
+          <div key={c.label} className="min-w-0">
+            <p className="text-xs font-bold uppercase tracking-wide text-[var(--dim)]">
+              {c.label}
+            </p>
+            <p className="num truncate text-xl font-extrabold text-[var(--text)]" title={c.value}>
+              {c.value}
+            </p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ImportConfirmDialog({
   pending,
   onConfirm,
@@ -1219,6 +1298,13 @@ function ImportConfirmDialog({
           Nothing was guessed — a figure is only filled when it was found.
           Please confirm each number is correct.
         </p>
+        <KeyNumbersStrip
+          shipQty={parseNum(parsed.figures.shipQty ?? "")}
+          cartons={parseNum(parsed.figures.cartons ?? "")}
+          cbm={parseNum(parsed.figures.cbm ?? "")}
+          netWeight={parseNum(parsed.figures.netWeight ?? "")}
+          grossWeight={parseNum(parsed.figures.grossWeight ?? "")}
+        />
         <table className="mt-3 w-full border-collapse text-left">
           <tbody>
             {parsed.poNumber ? (
@@ -1346,6 +1432,15 @@ function DetailConfirmDialog({
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             Detail check — {source}
           </h2>
+          {result.recognised ? (
+            <KeyNumbersStrip
+              shipQty={parseNum(result.figures.shipQty ?? "")}
+              cartons={parseNum(result.figures.cartons ?? "")}
+              cbm={parseNum(result.figures.cbm ?? "")}
+              netWeight={parseNum(result.figures.netWeight ?? "")}
+              grossWeight={parseNum(result.figures.grossWeight ?? "")}
+            />
+          ) : null}
           <details className="mt-1">
             <summary className="min-h-[44px] cursor-pointer py-2 text-sm font-semibold text-[var(--accent)]">
               Parser details
@@ -1724,6 +1819,15 @@ function MultiConfirmDialog({
               একাধিক স্টাইলের প্যাকিং লিস্ট
             </span>
           </h2>
+          <KeyNumbersStrip
+            shipQty={t.seaQty}
+            cartons={t.cartons}
+            cbm={t.cbm}
+            netWeight={t.netWeight}
+            grossWeight={t.grossWeight}
+            styleCount={multi.styles.length}
+            wide
+          />
           <details className="mt-1">
             <summary className="min-h-[44px] cursor-pointer py-2 text-sm font-semibold text-[var(--accent)]">
               Parser details
@@ -2399,6 +2503,38 @@ export function App() {
     useState(false);
 
   const resultsRef = useRef<HTMLDivElement>(null);
+  // v5.1 Fix 2: on desktop, when the verdict card has scrolled off the
+  // top of the screen, a compact sticky verdict bar takes its place
+  // under the top bar — so the verdict is always on screen while the
+  // Copy Draft buttons are used. Driven by an IntersectionObserver on
+  // the verdict card; the bar renders from the same live verdict
+  // state, so it updates the moment a figure changes.
+  const [verdictBarVisible, setVerdictBarVisible] = useState(false);
+  useEffect(() => {
+    if (view !== "check") {
+      setVerdictBarVisible(false);
+      return;
+    }
+    const el = document.getElementById("verdict-card");
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const e = entries[0];
+        if (e) {
+          // Only when the card has scrolled off the TOP — a card
+          // still below the viewport (not reached yet) shows no bar.
+          setVerdictBarVisible(
+            !e.isIntersecting && e.boundingClientRect.top < 84,
+          );
+        }
+      },
+      // The card counts as off-screen once it has slid up under the
+      // desktop top bar (the card itself sticks at top-[84px]).
+      { rootMargin: "-84px 0px 0px 0px", threshold: 0 },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [view]);
 
   const toleranceNum = useMemo(() => {
     const n = parseNum(tolerancePct);
@@ -3240,7 +3376,16 @@ export function App() {
       setContainer(c.container);
       setShipmentMode(c.shipmentMode || "Sea");
       setCutOffDate(c.cutOffDate);
-      setTolerancePct(String(c.tolerancePct));
+      // v5.1 Fix 3: the buyer's SAVED tolerance % is the live source —
+      // when one exists for this check's buyer it is what the field
+      // shows on open (the two are kept in sync on every save, so this
+      // only differs if the Settings editor changed it since); the
+      // check's own stored % is the fallback.
+      setTolerancePct(
+        buyerTolerances[(c.buyer || "Payperwear").trim()] != null
+          ? String(buyerTolerances[(c.buyer || "Payperwear").trim()])
+          : String(c.tolerancePct),
+      );
       setOrderQty(
         c.orderQty != null ? fmtInputCommas(c.orderQty, 0) : "",
       );
@@ -4351,18 +4496,19 @@ export function App() {
 
     if (batchIndex != null) {
       // Batch mode: save this file as its own History entry, record its
-      // verdict, then move to the next file in the queue.
+      // verdict, then move to the next file in the queue. v5.1 Fix 4:
+      // the saved entry is computed from THIS file alone — its PO and
+      // order qty come from the file, and no Booking figures are
+      // borrowed from the check that happens to be open.
       const firstPo = multi.styles[0]?.result.poNumber ?? null;
-      const batchPo = (firstPo ?? poNumber).trim();
+      const batchPo = (firstPo ?? "").trim();
       const batchFin: FigureSet = totalsSet;
       const batchAnalysis = analyze(
         batchPo,
         factory,
-        orderChoice === "file" && t.orderQty != null
-          ? String(t.orderQty)
-          : orderQty,
+        t.orderQty != null ? String(t.orderQty) : "",
         toleranceNum,
-        dummy,
+        EMPTY_SET,
         batchFin,
         multi.unreadableSheets.length > 0,
         multi.styles.reduce(
@@ -4418,7 +4564,7 @@ export function App() {
       let savedId: number | null = null;
       let note = "";
       if (batchPo === "") {
-        note = "No PO number found — not saved.";
+        note = "No PO number found in the file — not saved.";
       } else {
         try {
           const res = await api.saveCheck({
@@ -4431,15 +4577,12 @@ export function App() {
             shipmentMode,
             cutOffDate,
             tolerancePct: toleranceNum,
-            orderQty:
-              orderChoice === "file" && t.orderQty != null
-                ? t.orderQty
-                : batchAnalysis.orderQtyNum,
-            dummyShipQty: parseNum(dummy.shipQty),
-            dummyCartons: parseNum(dummy.cartons),
-            dummyCbm: parseNum(dummy.cbm),
-            dummyNetWeight: parseNum(dummy.netWeight),
-            dummyGrossWeight: parseNum(dummy.grossWeight),
+            orderQty: t.orderQty ?? batchAnalysis.orderQtyNum,
+            dummyShipQty: null,
+            dummyCartons: null,
+            dummyCbm: null,
+            dummyNetWeight: null,
+            dummyGrossWeight: null,
             finalShipQty: t.seaQty,
             finalCartons: t.cartons,
             finalCbm: t.cbm,
@@ -4593,16 +4736,23 @@ export function App() {
 
   const runBatchFile = async (file: File, index: number, list: File[]) => {
     try {
+      // v5.1 Fix 4: batch starts from a CLEAN state for every file —
+      // the open check's typed figures, PO and invoice number are NOT
+      // passed to the parser (a typed PO from another check used to
+      // filter out every sheet of the batch file as a "leftover",
+      // making good files report "Not recognised"), and no saved
+      // layout from the open check's factory is applied either. Each
+      // file is read on its own terms, exactly like a fresh upload.
       const multi = await readMultiStyleFile(
         file,
         {
-          finalCartons: parseNum(fin.cartons),
-          finalShipQty: parseNum(fin.shipQty),
-          finalCbm: parseNum(fin.cbm),
-          invoiceNo: invoiceNo || null,
-          poNumber: poNumber || null,
+          finalCartons: null,
+          finalShipQty: null,
+          finalCbm: null,
+          invoiceNo: null,
+          poNumber: null,
         },
-        savedLayoutForFactory,
+        null,
       );
       if (multi.styles.length === 0) {
         setBatchResults((rs) => [
@@ -4611,7 +4761,10 @@ export function App() {
             name: `file "${file.name}"`,
             verdict: "Not recognised",
             id: null,
-            note: "No packing-list style sheets recognised — not saved.",
+            note:
+              multi.unreadableSheets.length > 0
+                ? `These sheets look like packing lists but could not be read: ${multi.unreadableSheets.join(", ")} — not saved.`
+                : "No packing-list style sheets recognised in this file — not saved.",
           },
         ]);
         const nextFile = list[index + 1];
@@ -4627,14 +4780,14 @@ export function App() {
         target: "final",
         batchIndex: index,
       });
-    } catch {
+    } catch (err) {
       setBatchResults((rs) => [
         ...rs,
         {
           name: `file "${file.name}"`,
           verdict: "Could not read",
           id: null,
-          note: "The file could not be read — not saved.",
+          note: `The file could not be read (${err instanceof Error ? err.message : "unknown error"}) — not saved.`,
         },
       ]);
       const nextFile = list[index + 1];
@@ -4757,7 +4910,8 @@ export function App() {
     setFactory("Ahsan Composite");
     // Fix 31b: a new check opens with the Settings defaults (buyer,
     // shipment mode, container type + count) — all still editable.
-    setBuyer(prefs.defaultBuyer.trim() || "Payperwear");
+    const newBuyer = prefs.defaultBuyer.trim() || "Payperwear";
+    setBuyer(newBuyer);
     setStyle("");
     setInvoiceNo("");
     setContainer("");
@@ -4766,7 +4920,14 @@ export function App() {
     setShipmentMode(prefs.defaultMode || "Sea");
     setCutOffDate("");
     setOrderQty("");
-    setTolerancePct("0");
+    // v5.1 Fix 3: the new check's tolerance starts at the default
+    // buyer's SAVED tolerance % — not 0 — so a buyer with a saved
+    // tolerance never has to be re-picked for the % to apply.
+    setTolerancePct(
+      buyerTolerances[newBuyer] != null
+        ? String(buyerTolerances[newBuyer])
+        : "0",
+    );
     setDummy(EMPTY_SET);
     setFin(EMPTY_SET);
     setFinHighlights({});
@@ -4814,6 +4975,15 @@ export function App() {
     setFactory(SAMPLE.factory);
     setInvoiceNo(SAMPLE.invoiceNo);
     setOrderQty(SAMPLE.orderQty);
+    // v5.1 Fix 3: loading the sample must not leave a stale tolerance
+    // behind — the field shows the current buyer's SAVED tolerance %
+    // immediately (the sample check's buyer is the buyer on screen),
+    // without the buyer being re-picked.
+    setTolerancePct(
+      buyerTolerances[buyer.trim()] != null
+        ? String(buyerTolerances[buyer.trim()])
+        : "0",
+    );
     setDummy(SAMPLE.dummy);
     setFin(SAMPLE.final);
     setLoadedId(null);
@@ -5695,16 +5865,61 @@ export function App() {
           )}
         </div>
       </div>
+      {/* v5.1 Fix 2: compact sticky verdict bar (desktop only). It
+          appears when the verdict card has scrolled off the top of
+          the screen and stays visible while the Copy Draft buttons
+          are on screen; it renders from the live verdict state, so it
+          updates as figures change. On phones the Step 5 verdict-first
+          layout already keeps the verdict on screen. */}
+      {view === "check" && verdictBarVisible ? (
+        <div
+          className="no-print fixed right-0 top-[66px] z-30 hidden md:block"
+          style={{ left: 248 }}
+        >
+          <div className="mx-auto w-full max-w-6xl px-6">
+            <div
+              className="flex items-center gap-2.5 rounded-[10px] border px-3 py-2 shadow-[var(--shadow)]"
+              style={{ borderColor: vs.border, backgroundColor: vs.bg }}
+              role="status"
+              aria-label={`Verdict: ${verdictHeading}`}
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm font-extrabold text-white"
+                style={{ backgroundColor: vs.tile }}
+              >
+                {effective.verdict === "ok"
+                  ? "✓"
+                  : effective.verdict === "hold"
+                    ? "✗"
+                    : effective.verdict === "incomplete"
+                      ? "…"
+                      : "⚠"}
+              </span>
+              <p className="flex min-w-0 items-baseline gap-2 text-[15px] text-[var(--text)]">
+                <span className="shrink-0 font-extrabold">{verdictHeading}</span>
+                {(cardBullets[0] ?? excessLine) ? (
+                  <span className="num min-w-0 truncate font-medium text-[var(--dim)]">
+                    · {cardBullets[0] ?? excessLine}
+                  </span>
+                ) : null}
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : null}
       <main className="mx-auto w-full max-w-3xl flex-1 px-3 pb-28 sm:px-4 md:max-w-6xl md:px-6 md:pb-10">
         {view === "check" ? (
         <>
         {/* Dashboard — welcome, real saved-check statistics, recent checks.
             On phones it belongs to step 1 of the wizard; on desktop it
             always heads the checker. */}
-        <div className={`no-print mt-5 ${stepCls(1)}`}>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className={`no-print mt-3 sm:mt-5 ${stepCls(1)}`}>
+          {/* v5.1 Fix 8: on phones this header is one compact row, so
+              the Step 1 form starts inside the first screen. */}
+          <div className="flex items-center justify-between gap-3 sm:items-end">
             <div className="min-w-0">
-              <h2 className="font-display text-2xl font-bold text-[var(--text)]">
+              <h2 className="font-display text-xl font-bold text-[var(--text)] sm:text-2xl">
                 Check a shipment
               </h2>
               <p className="mt-1 hidden max-w-2xl text-[15px] text-[var(--dim)] sm:block">
@@ -5716,14 +5931,14 @@ export function App() {
             <button
               type="button"
               onClick={handleNew}
-              className="btn-teal flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-[15px] font-bold"
+              className="btn-teal flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-bold sm:min-h-[48px] sm:px-4 sm:py-2.5 sm:text-[15px]"
             >
               <Plus size={18} aria-hidden="true" />
               New check
             </button>
           </div>
 
-          <div className="mt-4 grid grid-cols-5 gap-2 sm:gap-3">
+          <div className="mt-3 grid grid-cols-5 gap-2 sm:mt-4 sm:gap-3">
             {(
               [
                 { label: "Total checks", value: dashStats.total, Icon: ClipboardList, ink: "var(--accent)", tint: "var(--accent-tint)" },
@@ -5735,7 +5950,7 @@ export function App() {
             ).map(({ label, value, Icon, ink, tint }) => (
               <div
                 key={label}
-                className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-2 shadow-[var(--shadow)] sm:p-3.5"
+                className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-[var(--shadow)] sm:p-3.5"
               >
                 <span
                   aria-hidden="true"
@@ -5744,7 +5959,7 @@ export function App() {
                 >
                   <Icon size={17} />
                 </span>
-                <p className="num text-lg font-bold leading-none text-[var(--text)] sm:mt-2.5 sm:text-[22px]">
+                <p className="num text-base font-bold leading-none text-[var(--text)] sm:mt-2.5 sm:text-[22px]">
                   {history.isPending ? "—" : value}
                 </p>
                 <p className="mt-1 text-[11px] font-medium leading-tight text-[var(--dim)] sm:text-[13px]">
@@ -5756,7 +5971,7 @@ export function App() {
 
           <section
             aria-label="Recent checks"
-            className="mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)] sm:p-5"
+            className="mt-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3 shadow-[var(--shadow)] sm:mt-4 sm:p-5"
           >
             <div className="flex items-center justify-between gap-3">
               <h3 className="font-display text-base font-bold text-[var(--text)]">
@@ -5850,11 +6065,13 @@ export function App() {
             )}
           </section>
         </div>
-        <div className="no-print mt-4 md:hidden">
+        <div className="no-print mt-3 md:hidden">
           <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-semibold text-[var(--accent)]">
-              Step {wizardStep} of 6 — {WIZARD_STEPS[wizardStep - 1]?.en} ·{" "}
-              {WIZARD_STEPS[wizardStep - 1]?.bn}
+            <p className="truncate text-sm font-semibold text-[var(--accent)]">
+              Step {wizardStep} of 6 — {WIZARD_STEPS[wizardStep - 1]?.en}
+              <span className="hidden min-[420px]:inline">
+                {" "}· {WIZARD_STEPS[wizardStep - 1]?.bn}
+              </span>
             </p>
             <p className="num text-sm font-semibold text-[var(--dim)]">
               {Math.round((wizardStep / 6) * 100)}% complete
@@ -5925,7 +6142,7 @@ export function App() {
         <div className="mt-5 md:grid md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] md:items-start md:gap-5">
           <div className="flex min-w-0 flex-col">
         {/* Order details */}
-        <section className={`rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(1)}`}>
+        <section className={`rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)] sm:p-5 ${stepCls(1)}`}>
           <h2 className="font-display text-lg font-bold text-[var(--text)]">
             {stepBadge(1)}
             Order details
@@ -6530,6 +6747,7 @@ export function App() {
           <div className="mt-3 flex flex-col gap-4">
           <div className="flex flex-col gap-4 md:contents">
           <div
+            id="verdict-card"
             className={`rounded-[var(--radius)] border p-5 shadow-[var(--shadow)] ${stepCls(5)} md:sticky md:top-[84px] md:z-10 md:order-1`}
             style={{ borderColor: vs.border, backgroundColor: vs.bg }}
             role="status"
@@ -7587,6 +7805,21 @@ export function App() {
             Past checks stay here after refresh. Tap one to open it again, and
             set its status as the shipment moves.
           </p>
+          {/* v5.1 Fix 7: device note — History lives in this browser,
+              so moving to another device means carrying a backup. */}
+          <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-alt)] px-3.5 py-3">
+            <p className="min-w-0 flex-1 text-sm font-semibold text-[var(--text)]">
+              History is saved in this browser. To use it on another device,
+              Export backup here and Import backup there.
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleExportBackup()}
+              className="btn-secondary min-h-[44px] shrink-0 rounded-[10px] px-4 py-2 text-sm font-bold"
+            >
+              Export backup
+            </button>
+          </div>
           <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
             <div className="w-full sm:min-w-40 sm:flex-1">
               <label htmlFor="history-search" className="sr-only">
@@ -7837,6 +8070,31 @@ export function App() {
                 Saved checks will appear here. Finish a check and tap “Save
                 this check” to keep it.
               </p>
+              {/* v5.1 Fix 7: an empty History on a new device must not
+                  look broken — the same device note, with Import backup
+                  up front so a backup from the old device restores it. */}
+              <p className="max-w-md text-sm font-semibold text-[var(--text)]">
+                History is saved in this browser. To use it on another
+                device, Export backup here and Import backup there.
+              </p>
+              <label
+                htmlFor="import-backup-file-empty"
+                className="btn-primary inline-flex min-h-[48px] cursor-pointer items-center justify-center rounded-[10px] px-4 py-2.5 text-base font-bold"
+              >
+                Import backup
+              </label>
+              <input
+                id="import-backup-file-empty"
+                type="file"
+                accept=".json,application/json"
+                className="sr-only"
+                aria-label="Choose a backup file to import"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleBackupFile(f);
+                  e.target.value = "";
+                }}
+              />
             </div>
           ) : filteredHistory.length === 0 ? (
             <div className="mt-3 flex flex-col items-start gap-2 py-2">
