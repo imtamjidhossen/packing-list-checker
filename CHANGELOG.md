@@ -5,6 +5,13 @@ Checker, newest first.
 
 ## Unreleased — December 2026
 
+- Generic starting point (Build 2026-12-16 · v5.2): a fresh visitor now
+  opens on a blank check instead of a pre-filled example shipment; the
+  "Load sample data" button uses clearly generic example details; new
+  checks take the buyer, buyer contact and factory from Settings, with
+  new "Buyer contact name" and "Default factory" settings; an old
+  auto-saved example draft is recognised and cleared to blank. History,
+  signature and settings are preserved.
 - Small fixes (Build 2026-12-05 · v5.1): the paste box now understands
   bare "Net:" and "Gross:" labels; a compact sticky verdict bar appears
   on desktop when the verdict card scrolls away; a buyer's saved
