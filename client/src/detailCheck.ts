@@ -994,8 +994,8 @@ function findInvoiceNumber(aoa: string[][]): string | null {
 function invoiceFromFileName(name: string): string | null {
   const m = name.match(INVOICE_NO_RE);
   if (m) return m[0];
-  // Dashed form, e.g. "ACL-EXP-2026-1119 packing list.xls": rebuild it in
-  // the slashed display form "ACL/EXP-2026/1119".
+  // Dashed form, e.g. "ABC-EXP-2026-0001 packing list.xls": rebuild it in
+  // the slashed display form "ABC/EXP-2026/0001".
   const dashed = name.match(/[A-Za-z]{2,}(?:-[A-Za-z]+)+-\d{4}-\d+/i);
   if (dashed) {
     return dashed[0].replace(/-/g, "/").replace(/\/(\d{4})\//, "-$1/");
@@ -1004,8 +1004,8 @@ function invoiceFromFileName(name: string): string | null {
 }
 
 // Invoice numbers are compared after normalising case, spaces and the
-// separator between the year and the number: "ACL-EXP-2026-1119",
-// "ACL/EXP/2026/1119" and "ACL/EXP-2026/1119" are the same number.
+// separator between the year and the number: "ABC-EXP-2026-0001",
+// "ABC/EXP/2026/0001" and "ABC/EXP-2026/0001" are the same number.
 function normalizeInvoice(s: string): string {
   return s
     .trim()
@@ -2012,8 +2012,8 @@ export async function readDetailFile(
     }
     if (!sameInvoice(inv, referenceInvoice)) {
       // A reference taken from the file name can lose a trailing
-      // "/year" segment (e.g. "RKG-IND-1062-397-2026" parses to
-      // RKG/IND-1062/397); an invoice number that is exactly that
+      // "/year" segment (e.g. "ABC-IND-0000-000-2026" parses to
+      // ABC/IND-0000/000); an invoice number that is exactly that
       // reference plus a 4-digit year is the same number, not a
       // mismatch.
       const invNorm = normalizeInvoice(inv);
