@@ -185,25 +185,29 @@ const VERDICT_BADGES: Record<Verdict, string> = {
   incomplete: "INCOMPLETE",
 };
 
-// Sample data from PO 2026-479 (Ahsan Composite), pre-filled for testing.
+// Clearly generic dummy sample, loaded only when the user taps
+// "Load sample data" — the form itself opens blank (or with the
+// user's own saved draft / Settings defaults). No real shipment
+// data belongs in this constant.
 const SAMPLE = {
-  poNumber: "2026-479",
-  factory: "Ahsan Composite",
-  invoiceNo: "ACL/EXP-2026/1119",
-  orderQty: "86,200",
+  poNumber: "PO-0000",
+  factory: "Example Factory",
+  buyer: "Example Buyer",
+  invoiceNo: "INV-0000",
+  orderQty: "10,000",
   dummy: {
-    shipQty: "86550",
-    cartons: "1003",
-    cbm: "62.37",
-    netWeight: "14891.00",
-    grossWeight: "16412.70",
+    shipQty: "10000",
+    cartons: "200",
+    cbm: "12.50",
+    netWeight: "2500.00",
+    grossWeight: "2750.00",
   } as FigureSet,
   final: {
-    shipQty: "86450",
-    cartons: "1002",
-    cbm: "62.30",
-    netWeight: "14875.40",
-    grossWeight: "16395.80",
+    shipQty: "9980",
+    cartons: "200",
+    cbm: "12.48",
+    netWeight: "2495.00",
+    grossWeight: "2744.50",
   } as FigureSet,
 };
 
@@ -223,7 +227,7 @@ const WIZARD_STEPS = [
 const SAVE_TIMEOUT_MS = 15000;
 // Build stamp shown in the footer — update this text on every build so
 // the deployed build can be identified from the page itself.
-const BUILD_STAMP = "Build 2026-12-05 · v5.1";
+const BUILD_STAMP = "Build 2026-12-16 · v5.2";
 
 type ThemeChoice = "light" | "dark" | "system";
 
@@ -288,7 +292,7 @@ function formatFigureValue(def: FieldDef, raw: string): string {
   return numToStrDec(n, def.decimals);
 }
 
-// Input display form: thousands commas (86,450) with the figure's own
+// Input display form: thousands commas (9,980) with the figure's own
 // decimals — applied on blur, while editing stays raw.
 function fmtInputCommas(n: number, decimals: number): string {
   return n.toLocaleString("en-US", {
@@ -476,8 +480,8 @@ function parsePastedText(text: string): ParsedFigures {
   // seen in the wild: colon, tab, comma, equals, or two+ spaces.
   const rows: string[][] = [];
   // A single pasted line can carry several figures separated by " / "
-  // ("Ship qty: 86,450 / Cartons: 1,002 / Net: 14,875.40 / Gross:
-  // 16,395.80") — split those into segments first, so each segment is
+  // ("Ship qty: 9,980 / Cartons: 200 / Net: 2,495.00 / Gross:
+  // 2,744.50") — split those into segments first, so each segment is
   // read as its own "label: value" pair. Slashes without surrounding
   // spaces (dates, invoice numbers) are never split.
   const segments: string[] = [];
@@ -511,7 +515,7 @@ function parsePastedText(text: string): ParsedFigures {
     applyPair(parsed, r[0] ?? "", r[1] ?? "");
   }
   // One-line formats the line splitter cannot split, e.g.
-  // "Ship 86,450 cartons: 1002 CBM 62.30 NW 14875.40 GW 16395.80":
+  // "Ship 9,980 cartons: 200 CBM 12.48 NW 2495.00 GW 2744.50":
   // scan the whole text for any figure not already found, using the
   // long labels and the short abbreviations (NW / GW / N.Wt / G.Wt /
   // CTN / PCS). Long labels run first so "Net weight" wins over "NW".
@@ -1048,7 +1052,7 @@ function FigureCard({
                 onChange={(e) => onChange(def.key, e.target.value)}
                 onBlur={(e) => {
                   // On blur the value displays with thousands commas
-                  // (86,450) and the figure's own decimals (60.57,
+                  // (9,980) and the figure's own decimals (12.48,
                   // never 60.569999…); editing stays raw.
                   const n = parseNum(e.target.value);
                   if (n != null && n >= 0) {
@@ -2159,6 +2163,38 @@ interface DraftState {
   inspectionResult?: InspectionResult;
 }
 
+// Builds before v5.2 opened with a real shipment pre-filled and the
+// draft autosave stored it on every visitor's device untouched. That
+// exact draft is recognised by hash (the old values themselves are
+// not kept in the code) and dropped, so returning visitors get the
+// blank form. Any edit at all changes the hash and the draft — the
+// user's own work — is kept exactly as before.
+const LEGACY_SAMPLE_DRAFT_HASH = "3385e76e";
+
+function isLegacySampleDraft(d: DraftState): boolean {
+  const nums = (s: FigureSet): (number | null)[] => [
+    parseNum(s.shipQty),
+    parseNum(s.cartons),
+    parseNum(s.cbm),
+    parseNum(s.netWeight),
+    parseNum(s.grossWeight),
+  ];
+  const canonical = [
+    d.poNumber.trim(),
+    d.factory.trim(),
+    d.invoiceNo.trim(),
+    parseNum(d.orderQty),
+    ...nums(d.dummy),
+    ...nums(d.fin),
+  ].join("|");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < canonical.length; i++) {
+    h ^= canonical.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16) === LEGACY_SAMPLE_DRAFT_HASH;
+}
+
 function loadDraft(): DraftState | null {
   try {
     const raw = window.localStorage.getItem(DRAFT_KEY);
@@ -2176,10 +2212,10 @@ function loadDraft(): DraftState | null {
         grossWeight: str(o.grossWeight),
       };
     };
-    return {
+    const draft: DraftState = {
       poNumber: str(p.poNumber),
       factory: str(p.factory),
-      buyer: str(p.buyer) || "Payperwear",
+      buyer: str(p.buyer),
       style: str(p.style),
       invoiceNo: str(p.invoiceNo),
       container: str(p.container),
@@ -2205,6 +2241,7 @@ function loadDraft(): DraftState | null {
         ? str(p.inspectionResult)
         : "not_yet") as InspectionResult,
     };
+    return isLegacySampleDraft(draft) ? null : draft;
   } catch {
     return null;
   }
@@ -2220,6 +2257,8 @@ interface AppPrefs {
   designation: string;
   company: string;
   defaultBuyer: string;
+  buyerContact: string;
+  defaultFactory: string;
   defaultMode: string;
   defaultContainerType: string;
   defaultContainerCount: string;
@@ -2237,6 +2276,8 @@ const DEFAULT_PREFS: AppPrefs = {
   designation: "",
   company: "",
   defaultBuyer: "",
+  buyerContact: "",
+  defaultFactory: "",
   defaultMode: "",
   defaultContainerType: "",
   defaultContainerCount: "",
@@ -2267,6 +2308,8 @@ function parsePrefs(raw: string): AppPrefs {
       designation: str(p.designation),
       company: str(p.company),
       defaultBuyer: str(p.defaultBuyer),
+      buyerContact: str(p.buyerContact),
+      defaultFactory: str(p.defaultFactory),
       defaultMode: str(p.defaultMode),
       defaultContainerType: str(p.defaultContainerType),
       defaultContainerCount: str(p.defaultContainerCount),
@@ -2319,20 +2362,23 @@ export function App() {
   const [draft] = useState<DraftState | null>(() =>
     typeof window === "undefined" ? null : loadDraft(),
   );
-  const [poNumber, setPoNumber] = useState(draft?.poNumber ?? SAMPLE.poNumber);
-  const [factory, setFactory] = useState(draft?.factory ?? SAMPLE.factory);
-  const [buyer, setBuyer] = useState(draft?.buyer ?? "Payperwear");
+  // Fresh form opens blank; a saved draft (the user's own work) or
+  // the Settings defaults applied below fill it. The generic sample
+  // loads only from its button.
+  const [poNumber, setPoNumber] = useState(draft?.poNumber ?? "");
+  const [factory, setFactory] = useState(draft?.factory ?? "");
+  const [buyer, setBuyer] = useState(draft?.buyer ?? "");
   const [style, setStyle] = useState(draft?.style ?? "");
-  const [invoiceNo, setInvoiceNo] = useState(draft?.invoiceNo ?? SAMPLE.invoiceNo);
+  const [invoiceNo, setInvoiceNo] = useState(draft?.invoiceNo ?? "");
   const [container, setContainer] = useState(draft?.container ?? "");
   const [containerType, setContainerType] = useState(draft?.containerType ?? "");
   const [containerCount, setContainerCount] = useState(draft?.containerCount ?? "");
   const [shipmentMode, setShipmentMode] = useState(draft?.shipmentMode ?? "Sea");
   const [cutOffDate, setCutOffDate] = useState(draft?.cutOffDate ?? "");
-  const [orderQty, setOrderQty] = useState(draft?.orderQty ?? SAMPLE.orderQty);
+  const [orderQty, setOrderQty] = useState(draft?.orderQty ?? "");
   const [tolerancePct, setTolerancePct] = useState(draft?.tolerancePct ?? "0");
-  const [dummy, setDummy] = useState<FigureSet>(draft?.dummy ?? SAMPLE.dummy);
-  const [fin, setFin] = useState<FigureSet>(draft?.fin ?? SAMPLE.final);
+  const [dummy, setDummy] = useState<FigureSet>(draft?.dummy ?? { ...EMPTY_SET });
+  const [fin, setFin] = useState<FigureSet>(draft?.fin ?? { ...EMPTY_SET });
   const [uploadMsgs, setUploadMsgs] = useState<{
     dummy: string | null;
     final: string | null;
@@ -2479,6 +2525,8 @@ export function App() {
   const [desigDraft, setDesigDraft] = useState("");
   const [companyDraft, setCompanyDraft] = useState("");
   const [defBuyerDraft, setDefBuyerDraft] = useState("");
+  const [buyerContactDraft, setBuyerContactDraft] = useState("");
+  const [defFactoryDraft, setDefFactoryDraft] = useState("");
   const [defModeDraft, setDefModeDraft] = useState("");
   const [defCTypeDraft, setDefCTypeDraft] = useState("");
   const [defCCountDraft, setDefCCountDraft] = useState("");
@@ -3252,12 +3300,14 @@ export function App() {
     setSaveMsg(null);
     // Keep this buyer's tolerance % saved alongside the check, so it is
     // restored next time even if the tolerance field was never blurred.
-    // A blank buyer means the default buyer, Payperwear — the same
-    // fallback the drafts and report header already use.
-    buyerToleranceMutation.mutate({
-      buyer: buyer.trim() || "Payperwear",
-      tolerancePct: toleranceNum,
-    });
+    // A blank buyer has no tolerance record to update.
+    const buyerName = buyer.trim();
+    if (buyerName) {
+      buyerToleranceMutation.mutate({
+        buyer: buyerName,
+        tolerancePct: toleranceNum,
+      });
+    }
     // Duplicate-invoice guard: the same invoice number under a
     // different PO warns before anything is saved. A blank invoice
     // number skips the guard and goes straight to the PO check.
@@ -3362,7 +3412,7 @@ export function App() {
       if (!c) return;
       setPoNumber(c.poNumber);
       setFactory(c.factory);
-      setBuyer(c.buyer || "Payperwear");
+      setBuyer(c.buyer);
       setStyle(c.style);
       setInvoiceNo(c.invoiceNo);
       setContainer(c.container);
@@ -3374,8 +3424,8 @@ export function App() {
       // only differs if the Settings editor changed it since); the
       // check's own stored % is the fallback.
       setTolerancePct(
-        buyerTolerances[(c.buyer || "Payperwear").trim()] != null
-          ? String(buyerTolerances[(c.buyer || "Payperwear").trim()])
+        buyerTolerances[c.buyer.trim()] != null
+          ? String(buyerTolerances[c.buyer.trim()])
           : String(c.tolerancePct),
       );
       setOrderQty(
@@ -3522,6 +3572,12 @@ export function App() {
     setDesigDraft((d) => keep(d, prev?.designation ?? "", prefs.designation));
     setCompanyDraft((d) => keep(d, prev?.company ?? "", prefs.company));
     setDefBuyerDraft((d) => keep(d, prev?.defaultBuyer ?? "", prefs.defaultBuyer));
+    setBuyerContactDraft((d) =>
+      keep(d, prev?.buyerContact ?? "", prefs.buyerContact),
+    );
+    setDefFactoryDraft((d) =>
+      keep(d, prev?.defaultFactory ?? "", prefs.defaultFactory),
+    );
     setDefModeDraft((d) => keep(d, prev?.defaultMode ?? "", prefs.defaultMode));
     setDefCTypeDraft((d) =>
       keep(d, prev?.defaultContainerType ?? "", prefs.defaultContainerType),
@@ -3554,6 +3610,27 @@ export function App() {
         : rows;
     });
   }, [prefs]);
+  // A blank fresh form (no draft, nothing typed yet) opens with the
+  // Settings defaults — default buyer (with its saved tolerance %)
+  // and default factory — the same defaults New check applies. A
+  // restored draft or anything already typed always wins, and this
+  // runs only once, when the saved settings first arrive.
+  const defaultsAppliedRef = useRef(false);
+  useEffect(() => {
+    if (defaultsAppliedRef.current || !allSettings.data) return;
+    defaultsAppliedRef.current = true;
+    if (poNumber.trim() !== "") return;
+    if (buyer.trim() === "" && prefs.defaultBuyer.trim() !== "") {
+      const b = prefs.defaultBuyer.trim();
+      setBuyer(b);
+      const saved = buyerTolerances[b];
+      if (saved != null) setTolerancePct(String(saved));
+    }
+    if (factory.trim() === "" && prefs.defaultFactory.trim() !== "") {
+      setFactory(prefs.defaultFactory.trim());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allSettings.data]);
   const syncedTolRef = useRef<Record<string, number> | null>(null);
   useEffect(() => {
     const prev = syncedTolRef.current;
@@ -3694,7 +3771,7 @@ export function App() {
     const lines = [
       `PO: ${poNumber.trim() || "—"}`,
       `Factory: ${factory.trim() || "—"}`,
-      `Buyer: ${buyer.trim() || "Payperwear"}`,
+      `Buyer: ${buyer.trim() || "—"}`,
     ];
     if (style.trim()) lines.push(`Style: ${style.trim()}`);
     if (invoiceNo.trim()) lines.push(`Invoice no.: ${invoiceNo.trim()}`);
@@ -3839,6 +3916,10 @@ export function App() {
       : `Short shipment within tolerance — the balance of ${fmtVal(analysis.shortBalance, 0)} pcs was not shipped.`;
   }, [analysis]);
 
+  // Draft B / chase greeting: the buyer contact named in Settings,
+  // or a plain formal greeting when none is set.
+  const buyerGreeting = `Dear ${prefs.buyerContact.trim() || "Sir"},`;
+
   const draftA = useMemo(() => {
     const po = poNumber.trim() || "—";
     const fac = factory.trim() || "—";
@@ -3912,8 +3993,8 @@ export function App() {
     } else if (analysis.anyChange) {
       intro.push(
         isAir
-          ? `Please amend the air shipment for PO ${po} (${fac}, buyer ${buyer.trim() || "Payperwear"}). The booking was made with the booking (dummy) packing list figures, but the final packing list figures are different.`
-          : `Please amend the ${transport} for PO ${po} (${fac}, buyer ${buyer.trim() || "Payperwear"}). The booking was made with the booking (dummy) packing list figures, but the final packing list figures are different.`,
+          ? `Please amend the air shipment for PO ${po} (${fac}${buyer.trim() ? `, buyer ${buyer.trim()}` : ""}). The booking was made with the booking (dummy) packing list figures, but the final packing list figures are different.`
+          : `Please amend the ${transport} for PO ${po} (${fac}${buyer.trim() ? `, buyer ${buyer.trim()}` : ""}). The booking was made with the booking (dummy) packing list figures, but the final packing list figures are different.`,
       );
     }
     if (effective.correctionPending) {
@@ -3975,7 +4056,7 @@ export function App() {
         ...cc,
         `Subject: Shipment on hold – PO ${po} – ${fac}`,
         "",
-        "Dear Prince / Arifur Rahman,",
+        buyerGreeting,
         "",
         `This is to notify you that the shipment for PO ${po} (${fac}) is currently on hold. Please do not approve handover yet. The reasons are below.`,
         ...(cutOff.state === "passed"
@@ -4011,7 +4092,7 @@ export function App() {
       ...cc,
       `Subject: Booking approval request – PO ${po} – ${fac}`,
       "",
-      "Dear Prince / Arifur Rahman,",
+      buyerGreeting,
       "",
       `Please approve the booking for PO ${po} (${fac}) on the final packing list figures below.`,
       "",
@@ -4028,7 +4109,7 @@ export function App() {
       ...(shortLine ? ["", shortLine] : []),
       signOff,
     ].join("\n");
-  }, [analysis, effective, shortLine, poNumber, factory, headerLines, diffTableText, signOff, styleTableText, styleDiffText, airWarningText, cutOff, ccHintLine]);
+  }, [analysis, effective, shortLine, poNumber, factory, headerLines, diffTableText, signOff, styleTableText, styleDiffText, airWarningText, cutOff, ccHintLine, buyerGreeting]);
 
   useEffect(() => {
     if (!emailAEdited) setEmailA(draftA);
@@ -4283,7 +4364,12 @@ export function App() {
         line("Draft A — to factory merchandiser", 12, true, 1);
         for (const l of draftA.split("\n")) line(l, 10, false, 0.3);
         y += 2;
-        line("Draft B — to buyer (Payperwear)", 12, true, 1);
+        line(
+          `Draft B — to buyer${buyer.trim() ? ` (${buyer.trim()})` : ""}`,
+          12,
+          true,
+          1,
+        );
         for (const l of draftB.split("\n")) line(l, 10, false, 0.3);
       }
       doc.save(`packing-check-${poNumber.trim() || "po"}.pdf`);
@@ -4829,7 +4915,7 @@ export function App() {
     const parsed = parsePastedText(pasteText);
     if (parsed.filledCount === 0 && !parsed.orderQty && !parsed.poNumber) {
       setPasteMsg(
-        "Could not find figures in the pasted text. Use one line per figure, like “Ship qty: 86,450”, or one line like “Ship 86,450 cartons: 1002 CBM 62.30 NW 14875.40 GW 16395.80”.",
+        "Could not find figures in the pasted text. Use one line per figure, like “Ship qty: 9,980”, or one line like “Ship 9,980 cartons: 200 CBM 12.48 NW 2495.00 GW 2744.50”.",
       );
       return;
     }
@@ -4899,10 +4985,11 @@ export function App() {
 
   const handleNew = () => {
     setPoNumber("");
-    setFactory("Ahsan Composite");
-    // Fix 31b: a new check opens with the Settings defaults (buyer,
-    // shipment mode, container type + count) — all still editable.
-    const newBuyer = prefs.defaultBuyer.trim() || "Payperwear";
+    // Fix 31b: a new check opens with the Settings defaults (factory,
+    // buyer, shipment mode, container type + count) — all still
+    // editable, and blank when no default is saved.
+    setFactory(prefs.defaultFactory.trim());
+    const newBuyer = prefs.defaultBuyer.trim();
     setBuyer(newBuyer);
     setStyle("");
     setInvoiceNo("");
@@ -4965,15 +5052,15 @@ export function App() {
   const handleSample = () => {
     setPoNumber(SAMPLE.poNumber);
     setFactory(SAMPLE.factory);
+    setBuyer(SAMPLE.buyer);
     setInvoiceNo(SAMPLE.invoiceNo);
     setOrderQty(SAMPLE.orderQty);
     // v5.1 Fix 3: loading the sample must not leave a stale tolerance
-    // behind — the field shows the current buyer's SAVED tolerance %
-    // immediately (the sample check's buyer is the buyer on screen),
-    // without the buyer being re-picked.
+    // behind — the field shows the sample buyer's SAVED tolerance %
+    // immediately, without the buyer being re-picked.
     setTolerancePct(
-      buyerTolerances[buyer.trim()] != null
-        ? String(buyerTolerances[buyer.trim()])
+      buyerTolerances[SAMPLE.buyer] != null
+        ? String(buyerTolerances[SAMPLE.buyer])
         : "0",
     );
     setDummy(SAMPLE.dummy);
@@ -5517,7 +5604,7 @@ export function App() {
     buyer: [
       `Subject: Chase — approval needed – PO ${poNumber.trim() || "—"} – ${factory.trim() || "—"}`,
       "",
-      "Dear Prince / Arifur Rahman,",
+      buyerGreeting,
       "",
       `A gentle follow-up on PO ${poNumber.trim() || "—"}. The booking cut-off is ${cutOffDate ? fmtDateDisplay(cutOffDate) : "not set"}.`,
       "",
@@ -5742,7 +5829,7 @@ export function App() {
                 {signature.trim().split("\n")[0]?.trim() || "No signature saved"}
               </p>
               <p className="truncate text-xs text-[var(--dim)]">
-                Buyer · {buyer.trim() || "Payperwear"}
+                Buyer · {buyer.trim() || "not set"}
               </p>
             </div>
           </div>
@@ -5820,14 +5907,14 @@ export function App() {
           </div>
           <span
             className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[13px] font-semibold text-[var(--text)]"
-            aria-label={`Buyer: ${buyer.trim() || "Payperwear"}`}
+            aria-label={`Buyer: ${buyer.trim() || "not set"}`}
           >
             <span
               aria-hidden="true"
               className="h-2 w-2 shrink-0 rounded-full"
               style={{ backgroundColor: "var(--teal)" }}
             />
-            {buyer.trim() || "Payperwear"}
+            {buyer.trim() || "Buyer not set"}
           </span>
           {view === "check" ? (
             <>
@@ -6153,7 +6240,7 @@ export function App() {
                   setPoNumber(e.target.value);
                   if (poError) setPoError(null);
                 }}
-                placeholder="e.g. 2026-479"
+                placeholder="e.g. PO-0000"
                 className={textInputCls}
               />
               {poError ? (
@@ -6167,7 +6254,13 @@ export function App() {
               <select
                 id="factory"
                 title={factory}
-                value={factoryIsListed && factory !== "Other" ? factory : "Other"}
+                value={
+                  factory === ""
+                    ? ""
+                    : factoryIsListed && factory !== "Other"
+                      ? factory
+                      : "Other"
+                }
                 onChange={(e) => {
                   const v = e.target.value;
                   if (v === "Other") {
@@ -6178,13 +6271,16 @@ export function App() {
                 }}
                 className={textInputCls}
               >
+                <option value="" disabled>
+                  Select factory
+                </option>
                 {FACTORIES.map((f) => (
                   <option key={f} value={f}>
                     {f}
                   </option>
                 ))}
               </select>
-              {!factoryIsListed || factory === "Other" ? (
+              {factory === "Other" || (factory !== "" && !factoryIsListed) ? (
                 <input
                   {...FIELDS.saveFactoryLayout.factory}
                   id="factory-other"
@@ -6211,7 +6307,7 @@ export function App() {
                   const saved = buyerTolerances[v.trim()];
                   setTolerancePct(saved != null ? String(saved) : "0");
                 }}
-                placeholder="Payperwear"
+                placeholder="e.g. Example Buyer"
                 className={textInputCls}
               />
             </div>
@@ -6575,7 +6671,7 @@ export function App() {
             value={pasteText}
             onChange={(e) => setPasteText(e.target.value)}
             rows={5}
-            placeholder={"Ship qty: 86,450\nCartons: 1,002\nCBM: 62.30\nNet weight: 14,875.40\nGross weight: 16,395.80"}
+            placeholder={"Ship qty: 9,980\nCartons: 200\nCBM: 12.48\nNet weight: 2,495.00\nGross weight: 2,744.50"}
             className="mt-3 w-full rounded-[10px] border-[1.5px] border-[var(--input-border)] bg-[var(--input-bg)] px-3.5 py-3 text-base leading-relaxed text-[var(--text)]"
           />
           <button
@@ -7707,7 +7803,8 @@ export function App() {
 
         <section className={`no-print mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(6)}`}>
           <h3 className="text-base font-bold text-[var(--text)]">
-            Draft B — to Payperwear, Prince / Arifur Rahman (booking approval)
+            Draft B — to buyer{buyer.trim() ? ` (${buyer.trim()})` : ""} (booking
+            approval)
           </h3>
           <label htmlFor="email-draft-b" className="sr-only">
             Email draft B text
@@ -8337,7 +8434,7 @@ export function App() {
             Defaults for new checks
             <span className="bn-label block text-sm font-normal text-[var(--muted)]">নতুন চেকের ডিফল্ট</span>
           </h3>
-          <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label htmlFor="set-def-buyer" className="text-xs font-semibold text-[var(--dim)]">
                 Default buyer
@@ -8347,7 +8444,33 @@ export function App() {
                 type="text"
                 value={defBuyerDraft}
                 onChange={(e) => setDefBuyerDraft(e.target.value)}
-                placeholder="Payperwear"
+                placeholder="e.g. Example Buyer"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label htmlFor="set-buyer-contact" className="text-xs font-semibold text-[var(--dim)]">
+                Buyer contact name (Draft B greeting)
+              </label>
+              <input
+                id="set-buyer-contact"
+                type="text"
+                value={buyerContactDraft}
+                onChange={(e) => setBuyerContactDraft(e.target.value)}
+                placeholder="e.g. Buyer contact"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label htmlFor="set-def-factory" className="text-xs font-semibold text-[var(--dim)]">
+                Default factory
+              </label>
+              <input
+                id="set-def-factory"
+                type="text"
+                value={defFactoryDraft}
+                onChange={(e) => setDefFactoryDraft(e.target.value)}
+                placeholder="e.g. Example Factory"
                 className={inputCls}
               />
             </div>
@@ -8406,6 +8529,8 @@ export function App() {
               savePrefs(
                 {
                   defaultBuyer: defBuyerDraft,
+                  buyerContact: buyerContactDraft,
+                  defaultFactory: defFactoryDraft,
                   defaultMode: defModeDraft,
                   defaultContainerType: defCTypeDraft,
                   defaultContainerCount: defCCountDraft,
@@ -8585,7 +8710,7 @@ export function App() {
           </h3>
           <p className="mt-0.5 text-sm text-[var(--dim)]">
             A copy-only “Cc:” line shown at the top of Draft A and Draft B
-            when the buyer (or factory) matches, e.g. “Prince (Payperwear)”.
+            when the buyer (or factory) matches, e.g. “Buyer contact”.
           </p>
           <div className="mt-2 space-y-2">
             {ccRows.map((row, i) => (
@@ -8620,7 +8745,7 @@ export function App() {
                         rs.map((r, j) => (j === i ? { ...r, hint: e.target.value } : r)),
                       )
                     }
-                    placeholder="Cc text, e.g. Prince (Payperwear)"
+                    placeholder="Cc text, e.g. Buyer contact"
                     className={inputCls}
                   />
                 </div>
@@ -8999,7 +9124,7 @@ export function App() {
         <section className={`no-print mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] ${stepCls(6)}`}>
           <h2 className="font-display text-lg font-bold text-[var(--text)]">How to use</h2>
           <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-base text-[var(--text)]">
-            <li>Pick the factory, type the PO number and order qty. Buyer is Payperwear by default.</li>
+            <li>Pick the factory, type the PO number and order qty. A default factory and buyer can be saved in Settings.</li>
             <li>
               Type the booking (dummy) figures and the final figures — or upload a
               CSV / Excel file, or paste figures from an email or WhatsApp message.
